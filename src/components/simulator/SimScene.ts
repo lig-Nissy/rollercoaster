@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Track, Zone } from '../coasterTrack';
-import type { CoasterSim, Rider } from './simEngine';
+import { WING4D_SEAT, type CoasterSim, type Rider } from './simEngine';
 
 export type CameraMode = 'rider' | 'chase' | 'overview';
 
@@ -58,6 +58,8 @@ export class SimScene {
   private trackGroup: THREE.Group | null = null;
   private cart = new THREE.Group();
   private passengers: THREE.Group[];
+  /** wing4d の座席グループ（各乗客の座席を個別に回転させる） */
+  private seatGroups: THREE.Group[];
   private markers = new THREE.Group();
   private markedRiders = new Set<string>();
   private resizeObserver: ResizeObserver;
@@ -101,7 +103,9 @@ export class SimScene {
     this.scene.add(this.cart);
 
     this.passengers = [makePassenger(0x2f6fd1), makePassenger(0x2fa36b)];
+    this.seatGroups = [new THREE.Group(), new THREE.Group()];
     this.passengers.forEach((p) => this.scene.add(p));
+    this.seatGroups.forEach((g) => this.scene.add(g));
     this.scene.add(this.markers);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -267,23 +271,91 @@ export class SimScene {
   }
 
   update(sim: CoasterSim, mode: CameraMode, dt: number) {
+    const isWing4d = sim.settings.vehicle === 'wing4d';
+
     this.cart.position.copy(sim.car.pos);
     this.cart.quaternion.copy(sim.car.quat);
+    // wing4d の場合、標準の車体を非表示にして seatGroups で描く
+    this.cart.visible = !isWing4d;
+    // 乗客視点では左の席の乗客モデルを隠す（カメラと重なるため）
+    const hideLeftPassenger = mode === 'rider' && sim.riders[0].status === 'seated';
+
     sim.riders.forEach((r, i) => {
       const p = this.passengers[i];
-      p.position.copy(r.body.pos);
-      if (r.status === 'landed' && r.body.resting) {
-        // 地面で止まったら、向きだけ残して横たわらせる
-        const yaw = new THREE.Euler().setFromQuaternion(r.body.quat, 'YXZ').y;
-        p.quaternion.setFromEuler(new THREE.Euler(-Math.PI / 2, yaw, 0, 'YXZ'));
-        p.position.y = 0.2;
+      const sg = this.seatGroups[i];
+      p.visible = !(hideLeftPassenger && i === 0);
+
+      if (isWing4d && r.status === 'seated') {
+        // wing4d: seatGroup にピボット回転＋乗客を入れて描画
+        // ピボット位置（カートローカル）
+        const W = WING4D_SEAT;
+        const sign = r.id === 'left' ? 1 : -1;
+        const pivotLocal = new THREE.Vector3(sign * W.lateralOffset, W.pivotHeight, 0);
+        const pivotWorld = pivotLocal.clone().applyQuaternion(sim.car.quat).add(sim.car.pos);
+
+        // seatGroup の原点をピボットに置き、座席回転を tan 軸まわりに適用
+        sg.position.copy(pivotWorld);
+        const tanAxis = new THREE.Vector3(0, 0, 1).applyQuaternion(sim.car.quat);
+        const seatQ = new THREE.Quaternion().setFromAxisAngle(tanAxis, THREE.MathUtils.degToRad(r.seatAngleDeg));
+        sg.quaternion.copy(sim.car.quat).premultiply(seatQ);
+        sg.visible = true;
+
+        // 乗客は seatGroup のローカルで「上」(=Y)方向に chestFromPivot
+        p.position.set(0, W.chestFromPivot, 0);
+        p.quaternion.identity();
+        if (!sg.children.includes(p)) {
+          this.scene.remove(p);
+          sg.add(p);
+        }
       } else {
-        p.quaternion.copy(r.body.quat);
+        // standard / 投げ出された乗客
+        if (sg.children.includes(p)) {
+          sg.remove(p);
+          this.scene.add(p);
+        }
+        sg.visible = false;
+        p.position.copy(r.body.pos);
+        if (r.status === 'landed' && r.body.resting) {
+          const yaw = new THREE.Euler().setFromQuaternion(r.body.quat, 'YXZ').y;
+          p.quaternion.setFromEuler(new THREE.Euler(-Math.PI / 2, yaw, 0, 'YXZ'));
+          p.position.y = 0.2;
+        } else {
+          p.quaternion.copy(r.body.quat);
+        }
       }
+
       if (r.status === 'landed' && !this.markedRiders.has(r.id)) this.addMarker(r);
     });
+
+    if (isWing4d) this.updateWing4dCart(sim);
+
     this.updateCamera(sim, mode, dt);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** wing4d の台車・腕メッシュを毎フレーム更新（初回のみ生成） */
+  private wing4dMesh: THREE.Group | null = null;
+  private updateWing4dCart(sim: CoasterSim) {
+    if (!this.wing4dMesh) {
+      const g = new THREE.Group();
+      const W = WING4D_SEAT;
+      const red = new THREE.MeshStandardMaterial({ color: 0xd8342c, metalness: 0.3, roughness: 0.5 });
+      const dark = new THREE.MeshStandardMaterial({ color: 0x222831 });
+      // 中央台車
+      const bogey = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.4, 2.0), red);
+      bogey.position.y = -0.2;
+      g.add(bogey);
+      // 左右に張り出す腕
+      for (const sign of [1, -1]) {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(W.lateralOffset * 2, 0.15, 0.3), dark);
+        arm.position.set(sign * W.lateralOffset / 2, W.pivotHeight, 0);
+        g.add(arm);
+      }
+      this.wing4dMesh = g;
+      this.scene.add(g);
+    }
+    this.wing4dMesh.position.copy(sim.car.pos);
+    this.wing4dMesh.quaternion.copy(sim.car.quat);
   }
 
   private addMarker(r: Rider) {
@@ -302,15 +374,36 @@ export class SimScene {
     const rider = sim.riders[0];
 
     if (mode === 'rider' && rider.status === 'seated') {
-      // 左の席の乗客の目線：カートのローカル z が前、カメラは -z が前なので半回転させる
-      const eye = new THREE.Vector3(rider.seatX, 0.85, 0.05).applyQuaternion(sim.car.quat).add(sim.car.pos);
-      const q = sim.car.quat
-        .clone()
-        .multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI + this.look.yaw))
-        .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.look.pitch));
-      this.camera.position.copy(eye);
-      this.camera.quaternion.copy(q);
-      this.camPos.copy(eye);
+      let eyeQuat: THREE.Quaternion;
+      let eyePos: THREE.Vector3;
+
+      if (sim.settings.vehicle === 'wing4d') {
+        // wing4d: 座席の向き（r.body.quat）を使う
+        const W = WING4D_SEAT;
+        // 目は頭の位置（胸ピボット+0.9）
+        const eyeLocal = new THREE.Vector3(0, W.chestFromPivot + 0.45, 0.05);
+        const pivotLocal = new THREE.Vector3(rider.seatX, W.pivotHeight, 0);
+        const tanAxis = new THREE.Vector3(0, 0, 1).applyQuaternion(sim.car.quat);
+        const seatQ = new THREE.Quaternion().setFromAxisAngle(tanAxis, THREE.MathUtils.degToRad(rider.seatAngleDeg));
+        const baseQuat = sim.car.quat.clone().premultiply(seatQ);
+        const pivotWorld = pivotLocal.clone().applyQuaternion(sim.car.quat).add(sim.car.pos);
+        eyePos = eyeLocal.applyQuaternion(baseQuat).add(pivotWorld);
+        eyeQuat = baseQuat
+          .clone()
+          .multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI + this.look.yaw))
+          .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.look.pitch));
+      } else {
+        // 左の席の乗客の目線：カートのローカル z が前、カメラは -z が前なので半回転させる
+        eyePos = new THREE.Vector3(rider.seatX, 0.85, 0.05).applyQuaternion(sim.car.quat).add(sim.car.pos);
+        eyeQuat = sim.car.quat
+          .clone()
+          .multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI + this.look.yaw))
+          .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.look.pitch));
+      }
+
+      this.camera.position.copy(eyePos);
+      this.camera.quaternion.copy(eyeQuat);
+      this.camPos.copy(eyePos);
       this.camTarget.copy(sim.car.pos);
       return;
     }

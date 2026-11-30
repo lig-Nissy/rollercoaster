@@ -22,7 +22,7 @@ export default function BuilderPreview({ design }: Props) {
 
     try {
       const track = buildSimTrack(design, DEFAULT_SETTINGS);
-      sim = new CoasterSim(track, DEFAULT_SETTINGS);
+      sim = new CoasterSim(track, DEFAULT_SETTINGS, design);
       sim.start();
 
       scene = new SimScene(container);

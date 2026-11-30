@@ -420,6 +420,132 @@ function dodonpa(): CourseDesign {
   };
 }
 
+/**
+ * ええじゃないか（富士急ハイランド）を参考にした4次元コースターひな形
+ *
+ * 公開スペック（RCDB）:
+ *   高さ 76m、最高速 126 km/h、全長 1,153m、要素数 14（線路+座席）
+ *
+ * 要素の順番（Issue #33 の仕様）:
+ *   1. 駅 → 巻き上げ（76m、背中から上る：座席 0° → 180°）
+ *   2. 頂上 → 垂直落下（頭から落ちる：座席 180° → 360°）
+ *   3. インサイドレイブンターン
+ *   4. ゼロGロール
+ *   5. フライ・トゥ・ライ（座席の回転：寝姿勢 ↔ 飛ぶ姿勢）
+ *   6. アウトサイドレイブンターン
+ *   7. フライ・トゥ・ライ
+ *   8. ブレーキ → 駅
+ *
+ * 速度調整：
+ *   実機の空気抵抗は公開されていないため、dragScale は概算値（公開スペックに合わせる調整）。
+ *   トリムブレーキは実機にないため置かない。
+ */
+function eejanaika(): CourseDesign {
+  // レイアウト（+x 右、+z 下）: 南北に長く、巻き上げ→南へ各要素を通過して北へ戻る周回
+  const pts: Waypoint[] = [
+    // 駅（北側）→ 巻き上げ開始
+    [0,   0, 2, 5, 'station-end'],
+    [0,  40, 2, 5, 'lift'],
+    [0,  90, 20, 8],
+    [0, 140, 45, 8],
+    [0, 190, 70, 8],
+    [0, 230, 76, 6, 'lift-top'],   // 頂上 76m（巻き上げ完了ポイント、水平プラトー）
+    // 垂直落下（頭から落ちる）
+    [0, 260, 76, 6, 'vdrop-in'],
+    [0, 340,  8, 10, 'vdrop-out'], // 落下完了（低空）
+    // 巡航 → インサイドレイブンターン入口
+    [0, 420, 8, 12, 'raven-in-in'],
+    // インサイドレイブンターン（半径28m、180°で向きが東へ）
+    [56, 420 + Math.PI * 28, 8, 12, 'raven-in-out'],
+    // 直線 → ゼロGロール
+    [100, 420 + Math.PI * 28, 8, 12, 'zgroll-in'],
+    [160, 420 + Math.PI * 28, 8, 12, 'zgroll-out'],
+    // フライ・トゥ・ライ区間（座席回転のみ、線路はゆるい直線）
+    [210, 420 + Math.PI * 28, 8, 14, 'fly1-in'],
+    [260, 410 + Math.PI * 28, 8, 14, 'fly1-out'],
+    // ゆるい左カーブ → アウトサイドレイブンターン
+    [300, 370 + Math.PI * 28, 8, 14],
+    [300, 300, 8, 14, 'raven-out-in'],
+    // アウトサイドレイブンターン（半径28m、180°で向きが北へ）
+    [300 - 56, 300 - Math.PI * 28, 8, 12, 'raven-out-out'],
+    // フライ・トゥ・ライ 2
+    [244, 170, 8, 14, 'fly2-in'],
+    [244, 110, 8, 16, 'fly2-out'],
+    // 戻り → ゆるい左カーブ → ブレーキ
+    [220,  70, 7, 18],
+    [180,  30, 6, 18],
+    [140,  10, 5, 18, 'brake'],
+    [70,   0, 3, 12, 'brake-end'],
+    [30,   0, 2, 6],
+  ];
+
+  return {
+    waypoints: pts,
+    planSmoothing: 15,
+    zones: [
+      { kind: 'station', from: 'brake-end', to: 'lift' },
+      { kind: 'lift', from: 'lift', to: 'lift-top' },
+      { kind: 'brake', from: 'brake', to: 'brake-end' },
+    ],
+    elements: [
+      {
+        type: 'segment',
+        from: 'vdrop-in',
+        to: 'vdrop-out',
+        segments: verticalDrop(140, 80),
+        label: '垂直落下',
+      } as SegmentElement,
+      {
+        type: 'segment',
+        from: 'raven-in-in',
+        to: 'raven-in-out',
+        segments: ravenTurn('inside', 28),
+        label: 'インサイドレイブン',
+      } as SegmentElement,
+      {
+        type: 'segment',
+        from: 'zgroll-in',
+        to: 'zgroll-out',
+        segments: zeroGRoll(40),
+        label: 'ゼロGロール',
+      } as SegmentElement,
+      {
+        type: 'segment',
+        from: 'raven-out-in',
+        to: 'raven-out-out',
+        segments: ravenTurn('outside', 28),
+        label: 'アウトサイドレイブン',
+      } as SegmentElement,
+    ],
+    // 座席の回転（0° = 前向き。+ は頭が前へ倒れる向き）
+    seatKeys: [
+      { at: 'station-end', angle:   0 },  // 駅：前向き
+      { at: 'lift',        angle:   0 },
+      { at: 'lift-top',    angle: 180 },  // 巻き上げ頂上：背中から上る→仰向け
+      { at: 'vdrop-in',    angle: 180 },
+      { at: 'vdrop-out',   angle: 360 },  // 落下で頭から落ちる（1回転完了）
+      { at: 'raven-in-in', angle: 360 },
+      { at: 'raven-in-out',angle: 360 },
+      { at: 'zgroll-in',   angle: 360 },
+      { at: 'zgroll-out',  angle: 360 },
+      // フライ・トゥ・ライ：寝姿勢(360)→飛ぶ姿勢(540)で半回転
+      { at: 'fly1-in',     angle: 360 },
+      { at: 'fly1-out',    angle: 540 },
+      // アウトサイドレイブンでは乗客が外へ押し出されないよう回す（720で逆向きに1回転）
+      { at: 'raven-out-in',  angle: 540 },
+      { at: 'raven-out-out', angle: 720 },
+      // フライ・トゥ・ライ 2：720 → 720（姿勢キープ）→ 駅直前で 720 のまま
+      { at: 'fly2-in',     angle: 720 },
+      { at: 'fly2-out',    angle: 720 },
+      { at: 'brake',       angle: 720 },
+      { at: 'brake-end',   angle: 720 },
+    ],
+    controlPoints: 2200,
+    maxBankDeg: 70,
+    bankSmoothing: 10,
+  };
+}
+
 export const EXPECT_LABEL: Record<PresetExpectation['kind'], string> = {
   safe: '安全に1周できる',
   eject: '乗客が投げ出される',
@@ -649,6 +775,16 @@ export const PRESETS: Preset[] = [
     design: dodonpa(),
     // 4両編成の実機相当の空気抵抗。1.0 に戻すと宙返りで脱線します
     settings: { restraint: 'harness', dragScale: 1.5 },
+    expect: { kind: 'completes' },
+  },
+  {
+    id: 'eejanaika',
+    name: 'ええじゃないか（富士急ハイランド）を参考',
+    description: '座席が前後に回る4次元コースター。高さ 76m から頭を下にして落ちます。公開スペックと要素の順番に合わせたもので、実物の再現ではありません。おすすめの視点は「乗客」です。',
+    group: 'replica',
+    design: eejanaika(),
+    // 4次元座席・ショルダーハーネス。実機の拘束装置は確認できなかったためシミュレーター上の選択
+    settings: { vehicle: 'wing4d', restraint: 'harness', seatRotation: true },
     expect: { kind: 'completes' },
   },
   {
