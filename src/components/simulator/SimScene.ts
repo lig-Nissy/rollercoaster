@@ -277,10 +277,13 @@ export class SimScene {
     this.cart.quaternion.copy(sim.car.quat);
     // wing4d の場合、標準の車体を非表示にして seatGroups で描く
     this.cart.visible = !isWing4d;
+    // 乗客視点では左の席の乗客モデルを隠す（カメラと重なるため）
+    const hideLeftPassenger = mode === 'rider' && sim.riders[0].status === 'seated';
 
     sim.riders.forEach((r, i) => {
       const p = this.passengers[i];
       const sg = this.seatGroups[i];
+      p.visible = !(hideLeftPassenger && i === 0);
 
       if (isWing4d && r.status === 'seated') {
         // wing4d: seatGroup にピボット回転＋乗客を入れて描画
@@ -377,8 +380,8 @@ export class SimScene {
       if (sim.settings.vehicle === 'wing4d') {
         // wing4d: 座席の向き（r.body.quat）を使う
         const W = WING4D_SEAT;
-        // 目は胸より少し上・前
-        const eyeLocal = new THREE.Vector3(0, W.chestFromPivot + 0.3, 0.05);
+        // 目は頭の位置（胸ピボット+0.9）
+        const eyeLocal = new THREE.Vector3(0, W.chestFromPivot + 0.45, 0.05);
         const pivotLocal = new THREE.Vector3(rider.seatX, W.pivotHeight, 0);
         const tanAxis = new THREE.Vector3(0, 0, 1).applyQuaternion(sim.car.quat);
         const seatQ = new THREE.Quaternion().setFromAxisAngle(tanAxis, THREE.MathUtils.degToRad(rider.seatAngleDeg));
