@@ -21,7 +21,7 @@ const DT = 1 / 60;
 function runSim(preset: (typeof PRESETS)[number]): SimEvent[] {
   const settings = { ...DEFAULT_SETTINGS, ...preset.settings };
   const track = buildSimTrack(preset.design, settings);
-  const sim = new CoasterSim(track, settings);
+  const sim = new CoasterSim(track, settings, preset.design);
   sim.start();
   while (sim.time < MAX_SIM_SECONDS && sim.status === 'running') {
     sim.step(DT);
@@ -143,7 +143,7 @@ for (const preset of PRESETS) {
     process.stdout.write(`  追加チェック: banking: true で事故が0件\n`);
     const settingsWithBanking = { ...DEFAULT_SETTINGS, ...preset.settings, banking: true };
     const trackWithBanking = buildSimTrack(preset.design, settingsWithBanking);
-    const simWithBanking = new CoasterSim(trackWithBanking, settingsWithBanking);
+    const simWithBanking = new CoasterSim(trackWithBanking, settingsWithBanking, preset.design);
     simWithBanking.start();
     while (simWithBanking.time < MAX_SIM_SECONDS && simWithBanking.status === 'running') {
       simWithBanking.step(DT);

@@ -71,6 +71,19 @@ export type SegmentElement = {
 
 export type TrackElement = LoopElement | SegmentElement;
 
+/**
+ * 座席の回転キーフレーム。
+ * ウェイポイントのラベルと、そこでの座席回転角（度）を指定する。
+ * 0° = 前向きに普通に座る。+ は前へ倒れる向き（頭が前へ）。
+ * 360° を超える指定（例：0° → 360° で 1 回転）を許す。
+ */
+export type SeatKey = {
+  /** ウェイポイントのラベル */
+  at: string;
+  /** そこでの座席回転角 [deg]。0° = 前向き、+ は頭が前へ倒れる向き */
+  angle: number;
+};
+
 export type CourseDesign = {
   waypoints: Waypoint[];
   /** 平面形を丸める強さ σ [m] */
@@ -85,6 +98,12 @@ export type CourseDesign = {
   bankSmoothing: number; // バンク角を平均する距離 [m]（ロール速度を抑える）
   /** 垂直ループ・立体要素（任意） */
   elements?: TrackElement[];
+  /**
+   * 座席の回転キーフレーム（任意）。
+   * vehicle: 'wing4d' のときに有効。
+   * キーフレームのないコースでは座席は常に 0°（前向き）のまま。
+   */
+  seatKeys?: SeatKey[];
 };
 
 /**

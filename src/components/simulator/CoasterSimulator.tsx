@@ -15,11 +15,13 @@ import {
   physicsFor,
   RESTRAINTS,
   sanitizeDesign,
+  VEHICLES,
   type Restraint,
   type RiderStatus,
   type SimEvent,
   type SimSettings,
   type TrainStatus,
+  type VehicleType,
 } from './simEngine';
 
 type Tab = 'course' | 'train' | 'log';
@@ -34,6 +36,7 @@ type Snapshot = {
   peakMin: number;
   peakMax: number;
   laps: number;
+  seatRotations: number;
   zone: string;
   s: number;
   length: number;
@@ -54,6 +57,7 @@ const EMPTY_SNAPSHOT: Snapshot = {
   peakMin: 1,
   peakMax: 1,
   laps: 0,
+  seatRotations: 0,
   zone: 'station',
   s: 0,
   length: 0,
@@ -75,6 +79,7 @@ function snapshotOf(sim: CoasterSim): Snapshot {
     peakMin: sim.peak.gzMin,
     peakMax: sim.peak.gzMax,
     laps: sim.laps,
+    seatRotations: sim.seatRotations,
     zone: sim.ride.zone,
     s: sim.ride.s,
     length: sim.track.length,
@@ -252,7 +257,7 @@ export default function CoasterSimulator({ initialDesign }: { initialDesign?: Co
           sceneRef.current?.setTrack(track);
           setTrackPath(track.samples.filter((_, i) => i % 6 === 0).map((p) => [p.pos.x, p.pos.z, p.pos.y, track.at(p.s).zone]));
         }
-        simRef.current = new CoasterSim(track, settings);
+        simRef.current = new CoasterSim(track, settings, design);
         builtFromRef.current = { design, settings };
         sceneRef.current?.clearMarkers();
         setSnap(snapshotOf(simRef.current));
@@ -273,7 +278,7 @@ export default function CoasterSimulator({ initialDesign }: { initialDesign?: Co
   const reset = () => {
     const sim = simRef.current;
     if (!sim) return;
-    simRef.current = new CoasterSim(sim.track, settings);
+    simRef.current = new CoasterSim(sim.track, settings, sim.design);
     sceneRef.current?.clearMarkers();
     setSnap(snapshotOf(simRef.current));
     setPaused(false);
@@ -633,6 +638,40 @@ export default function CoasterSimulator({ initialDesign }: { initialDesign?: Co
                 </p>
               )}
               <fieldset>
+                <legend className="mb-2 text-sm font-bold">車両の種類</legend>
+                <div className="grid gap-1.5">
+                  {(Object.keys(VEHICLES) as VehicleType[]).map((k) => {
+                    const v = VEHICLES[k];
+                    return (
+                      <label key={k} className={`flex cursor-pointer gap-2.5 rounded-md border px-3 py-2 ${settings.vehicle === k ? 'border-[#13202b] bg-white' : 'border-[#c9d3dc] hover:bg-white'}`}>
+                        <input type="radio" name="vehicle" checked={settings.vehicle === k} onChange={() => setSettings((s) => ({ ...s, vehicle: k }))} className="mt-1 accent-[#13202b]" />
+                        <span>
+                          <span className="block text-sm font-medium">
+                            {v.label}
+                            {presetAppliedKeys.has('vehicle') && settings.vehicle === k && <span className="ml-1 text-[#1d5b93]">★</span>}
+                          </span>
+                          <span className="block text-xs text-[#5b6b79]">{v.note}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {settings.vehicle === 'wing4d' && (
+                  <label className="mt-2 flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={settings.seatRotation}
+                      onChange={(e) => setSettings((s) => ({ ...s, seatRotation: e.target.checked }))}
+                      className="mt-1 accent-[#13202b]"
+                    />
+                    <span>
+                      <span className="block text-sm">座席の回転</span>
+                      <span className="block text-xs text-[#5b6b79]">オフにすると座席が前向きに固定される</span>
+                    </span>
+                  </label>
+                )}
+              </fieldset>
+              <fieldset>
                 <legend className="mb-2 text-sm font-bold">拘束装置</legend>
                 <div className="grid gap-1.5">
                   {(Object.keys(RESTRAINTS) as Restraint[]).map((k) => {
@@ -730,6 +769,18 @@ export default function CoasterSimulator({ initialDesign }: { initialDesign?: Co
                   <dt className="text-xs text-[#5b6b79]">周回</dt>
                   <dd className="text-lg font-bold tabular-nums">{snap.laps}</dd>
                 </div>
+                {settings.vehicle === 'wing4d' && (
+                  <div className="rounded-md bg-white p-2">
+                    <dt className="text-xs text-[#5b6b79]">線路の宙返り</dt>
+                    <dd className="text-lg font-bold tabular-nums">{snap.events.filter((e) => e.code === 'lap').length > 0 ? snap.laps : '—'}</dd>
+                  </div>
+                )}
+                {settings.vehicle === 'wing4d' && (
+                  <div className="rounded-md bg-white p-2 col-span-2">
+                    <dt className="text-xs text-[#5b6b79]">座席の回転</dt>
+                    <dd className="text-lg font-bold tabular-nums">{snap.seatRotations} 回</dd>
+                  </div>
+                )}
               </dl>
               <section>
                 <h2 className="mb-2 text-sm font-bold">できごと</h2>

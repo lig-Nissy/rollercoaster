@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildTrack, type CourseDesign, type Track } from '../coasterTrack';
+import { buildTrack, type CourseDesign, type SeatKey, type Track } from '../coasterTrack';
 import { bankForDesignSpeed, createPhysics, DEFAULT_PHYSICS, type PhysicsParams, type RideState } from '../coasterPhysics';
 
 /**
@@ -32,6 +32,30 @@ export const BODY_LIMITS = { glocGz: 4.5, glocSeconds: 1.5, recoverGz: 2, recove
 const SUSTAIN = 0.12;
 const G = 9.81;
 
+export type VehicleType = 'standard' | 'wing4d';
+
+export const VEHICLES: Record<VehicleType, { label: string; note: string }> = {
+  standard: { label: '標準', note: '線路中央に座席' },
+  wing4d: { label: '翼型4次元', note: '線路脇に張り出し・座席が前後に回転' },
+};
+
+/**
+ * wing4d の座席取り付け位置（カートローカル座標）。
+ * 線路の左右 1.6m に張り出した腕の先に座席が付く。
+ * 回転軸は線路中心から横 1.6m、高さ 0.3m の位置。
+ * 乗客の胸は回転軸から上 0.5m（= 高さ 0.8m）。
+ */
+export const WING4D_SEAT = {
+  /** 左右の張り出し量 [m] */
+  lateralOffset: 1.6,
+  /** 回転軸の高さ [m]（線路中心から） */
+  pivotHeight: 0.3,
+  /** 回転軸から乗客胸まで [m] */
+  chestFromPivot: 0.5,
+  /** 角速度の上限 [deg/s] */
+  maxAngularSpeed: 200,
+} as const;
+
 export type SimSettings = {
   restraint: Restraint;
   banking: boolean;
@@ -40,6 +64,9 @@ export type SimSettings = {
   frictionScale: number;
   dragScale: number;
   liftSpeed: number;
+  vehicle: VehicleType;
+  /** 座席の回転をオンにするか（wing4d のみ有効） */
+  seatRotation: boolean;
 };
 
 export const DEFAULT_SETTINGS: SimSettings = {
@@ -50,6 +77,8 @@ export const DEFAULT_SETTINGS: SimSettings = {
   frictionScale: 1,
   dragScale: 1,
   liftSpeed: DEFAULT_PHYSICS.liftSpeed,
+  vehicle: 'standard',
+  seatRotation: true,
 };
 
 export function physicsFor(settings: SimSettings): Partial<PhysicsParams> {
@@ -106,6 +135,8 @@ export type Rider = {
   g: RiderGForce; // 乗客が感じる G（座席の向きに分解）
   /** 乗客の体の位置の2階微分テーブル（線路建設時に事前計算） */
   d2qTable: THREE.Vector3[];
+  /** 現在の座席回転角 [deg]（wing4d のみ。0° = 前向き、+ は頭が前へ倒れる） */
+  seatAngleDeg: number;
 };
 
 export type TrainStatus = 'ready' | 'running' | 'derailed' | 'wrecked';
@@ -121,7 +152,8 @@ export type SimEventCode =
   | 'rest'
   | 'gloc'
   | 'recover'
-  | 'launch-g';
+  | 'launch-g'
+  | 'seat-rotation';
 
 export type EjectCause = 'gz' | 'gy' | 'impact';
 
@@ -184,6 +216,7 @@ function riderGForce(
   trackLength: number,
   ds: number,
   samples: { curv: THREE.Vector3; nor: THREE.Vector3; bin: THREE.Vector3; tan: THREE.Vector3 }[],
+  seatAngleDeg = 0,
 ): RiderGForce {
   const n = d2qTable.length;
   const x = ((((s % trackLength) + trackLength) % trackLength) / ds);
@@ -195,9 +228,22 @@ function riderGForce(
 
   const sA = samples[i];
   const sB = samples[j];
-  const nor = sA.nor.clone().lerp(sB.nor, w).normalize();
-  const bin = sA.bin.clone().lerp(sB.bin, w).normalize();
+  let nor = sA.nor.clone().lerp(sB.nor, w).normalize();
+  let bin = sA.bin.clone().lerp(sB.bin, w).normalize();
   const tan = sA.tan.clone().lerp(sB.tan, w).normalize();
+
+  // 座席回転：tan 軸まわりに nor と bin を回転させる
+  if (seatAngleDeg !== 0) {
+    const rad = THREE.MathUtils.degToRad(seatAngleDeg);
+    const c = Math.cos(rad);
+    const ss = Math.sin(rad);
+    // nor' = c*nor + s*tan×nor = c*nor - s*bin（tan 軸まわりの右手回転）
+    // bin' = -s*nor + c*bin
+    const norNew = nor.clone().multiplyScalar(c).addScaledVector(bin, -ss);
+    const binNew = nor.clone().multiplyScalar(ss).addScaledVector(bin, c);
+    nor = norNew.normalize();
+    bin = binNew.normalize();
+  }
 
   // 乗客の遠心加速度 = riderCurv * v²（曲率方向）
   // 前後加速度の寄与 = tan * aTan
@@ -212,6 +258,91 @@ function riderGForce(
     gy: f.dot(bin),  // 横（+ 右へ押される）
     gx: f.dot(tan),  // 前後（+ 前向きに押される）
   };
+}
+
+/**
+ * SeatKey[] と Track からウェイポイント距離を解決し、
+ * 距離テーブル（s[], angleDeg[]）を返す。
+ * キーフレームが空または無効ならば null を返す。
+ *
+ * 角速度の上限チェックも行い、超えた箇所をコンソールに警告する。
+ */
+export function buildSeatTable(
+  keys: SeatKey[],
+  track: Track,
+  design: CourseDesign,
+): { s: number[]; angle: number[] } | null {
+  if (!keys || keys.length === 0) return null;
+
+  // ウェイポイントラベル → 線路上の s 距離を解決
+  const labelToS = new Map<string, number>();
+  for (const wp of design.waypoints) {
+    if (wp[4]) {
+      // ウェイポイントの位置に最も近いサンプル点を探す
+      const wx = wp[0];
+      const wz = wp[1];
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < track.samples.length; i++) {
+        const p = track.samples[i].pos;
+        const d = Math.hypot(p.x - wx, p.z - wz);
+        if (d < bestDist) { bestDist = d; bestIdx = i; }
+      }
+      labelToS.set(wp[4], track.samples[bestIdx].s);
+    }
+  }
+
+  const resolved: { s: number; angle: number }[] = [];
+  for (const k of keys) {
+    const s = labelToS.get(k.at);
+    if (s === undefined) {
+      console.warn(`[seatKeys] ラベル "${k.at}" が見つかりません`);
+      continue;
+    }
+    resolved.push({ s, angle: k.angle });
+  }
+  if (resolved.length < 2) return null;
+  resolved.sort((a, b) => a.s - b.s);
+
+  // 角速度チェック
+  for (let i = 1; i < resolved.length; i++) {
+    const ds = resolved[i].s - resolved[i - 1].s;
+    const da = Math.abs(resolved[i].angle - resolved[i - 1].angle);
+    // 最大速度での角速度 = da / (ds / maxSpeed)。ここでは簡易的に ds で正規化
+    // ds [m] を通過する最短時間は大体 ds / 最高速（約 50 m/s = 180 km/h）
+    const minTime = ds / 50;
+    const angSpeed = da / minTime;
+    if (angSpeed > WING4D_SEAT.maxAngularSpeed) {
+      console.warn(
+        `[seatKeys] "${resolved[i - 1].s.toFixed(0)}m〜${resolved[i].s.toFixed(0)}m" の区間で角速度が上限 ` +
+        `(${WING4D_SEAT.maxAngularSpeed}°/s) を超える可能性があります（最大 ${angSpeed.toFixed(0)}°/s）`,
+      );
+    }
+  }
+
+  return { s: resolved.map((r) => r.s), angle: resolved.map((r) => r.angle) };
+}
+
+/** 距離 s での座席回転角 [deg] を smootherstep 補間で返す */
+export function seatAngleAt(table: { s: number[]; angle: number[] }, s: number, trackLength: number): number {
+  const ss = ((s % trackLength) + trackLength) % trackLength;
+  const { s: ks, angle: ka } = table;
+  const n = ks.length;
+
+  // ss が最初のキーより前、または最後のキーより後の場合は端の値を返す
+  if (ss <= ks[0]) return ka[0];
+  if (ss >= ks[n - 1]) return ka[n - 1];
+
+  // 二分探索でブラケットを見つける
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (ks[mid] <= ss) lo = mid; else hi = mid;
+  }
+  const t = (ss - ks[lo]) / (ks[hi] - ks[lo]);
+  // smootherstep: 6t^5 - 15t^4 + 10t^3
+  const st = t * t * t * (t * (t * 6 - 15) + 10);
+  return ka[lo] + st * (ka[hi] - ka[lo]);
 }
 
 const tmpV = new THREE.Vector3();
@@ -256,6 +387,7 @@ function integrateBody(b: Body, dt: number, radius: number): boolean {
 export class CoasterSim {
   readonly track: Track;
   readonly settings: SimSettings;
+  readonly design: CourseDesign;
   private physics: ReturnType<typeof createPhysics>;
 
   ride: RideState;
@@ -272,6 +404,8 @@ export class CoasterSim {
   /** 各乗客の 5Hz ローパス後の G */
   filteredRider: RiderGForce[] = [];
   peak = { speed: 0, gzMax: 1, gzMin: 1, gyAbs: 0 };
+  /** 座席の回転数（wing4d のみ。360° ごとにカウント） */
+  seatRotations = 0;
 
   private over = { wheel: 0, left: 0, right: 0 };
   private prevV = 0;
@@ -282,25 +416,46 @@ export class CoasterSim {
   private restReported = false;
   private lapStart = 0;
   private telemetryClock = 0;
+  /** 座席回転テーブル（wing4d + seatKeys がある場合のみ） */
+  private seatTable: { s: number[]; angle: number[] } | null = null;
+  /** 回転カウント用の前回角度（累積角で 360° 超えを検知） */
+  private prevSeatAngle = 0;
 
-  constructor(track: Track, settings: SimSettings) {
+  constructor(track: Track, settings: SimSettings, design: CourseDesign) {
     this.track = track;
     this.settings = settings;
+    this.design = design;
     this.physics = createPhysics(track, { ...physicsFor(settings), allowRollback: true });
     this.ride = this.physics.createState();
 
+    const isWing4d = settings.vehicle === 'wing4d';
+    const W = WING4D_SEAT;
+
     // 座席取り付けオフセット: x=左, y=上, z=前 (カートローカル座標)
-    // o = (±0.4, 0.55, 0): 左の席は x=+0.4、右の席は x=-0.4
-    const makeRider = (id: 'left' | 'right', label: string, seatX: number): Rider => {
-      const seatOffset = new THREE.Vector3(seatX, 0.55, 0);
+    // standard: 左 x=+0.4、右 x=-0.4、高さ 0.55m
+    // wing4d: 左 x=+1.6、右 x=-1.6、高さ = pivotHeight + chestFromPivot
+    const makeRider = (id: 'left' | 'right', label: string): Rider => {
+      const sign = id === 'left' ? 1 : -1;
+      const seatX = isWing4d ? sign * W.lateralOffset : sign * 0.4;
+      const seatY = isWing4d ? W.pivotHeight + W.chestFromPivot : 0.55;
+      const seatOffset = new THREE.Vector3(seatX, seatY, 0);
       const { d2q: d2qTable } = buildRiderDerivTable(track, seatOffset);
-      return { id, label, seatX, seatOffset, status: 'seated', body: newBody(), glocTime: 0, recoverTime: 0, unconscious: false, g: { gz: 1, gy: 0, gx: 0 }, d2qTable };
+      return { id, label, seatX, seatOffset, status: 'seated', body: newBody(), glocTime: 0, recoverTime: 0, unconscious: false, g: { gz: 1, gy: 0, gx: 0 }, d2qTable, seatAngleDeg: 0 };
     };
     this.riders = [
-      makeRider('left', '左の席', 0.4),
-      makeRider('right', '右の席', -0.4),
+      makeRider('left', '左の席'),
+      makeRider('right', '右の席'),
     ];
     this.filteredRider = this.riders.map(() => ({ gz: 1, gy: 0, gx: 0 }));
+
+    // 座席回転テーブルを構築（wing4d + seatKeys がある場合）
+    if (isWing4d && settings.seatRotation && design.seatKeys && design.seatKeys.length >= 2) {
+      this.seatTable = buildSeatTable(design.seatKeys, track, design);
+      if (this.seatTable) {
+        this.prevSeatAngle = this.seatTable.angle[0];
+      }
+    }
+
     this.placeOnTrack();
   }
 
@@ -363,12 +518,29 @@ export class CoasterSim {
       this.lapStart = this.time;
     }
 
+    // 座席回転角の更新と回転イベントのカウント
+    const curSeatAngle = this.seatTable
+      ? seatAngleAt(this.seatTable, this.ride.s, this.track.length)
+      : 0;
+    if (this.seatTable) {
+      // 累積角の変化量から 360° を超えた回転を検知
+      const delta = curSeatAngle - this.prevSeatAngle;
+      const prevCount = Math.floor(Math.abs(this.prevSeatAngle) / 360);
+      const curCount = Math.floor(Math.abs(curSeatAngle) / 360);
+      if (curCount > prevCount) {
+        this.seatRotations += curCount - prevCount;
+        this.log('info', 'seat-rotation', `座席が回転しました（累計 ${this.seatRotations} 回）`);
+      }
+      this.prevSeatAngle = curSeatAngle;
+    }
+    for (const r of this.riders) r.seatAngleDeg = curSeatAngle;
+
     // 乗客ごとの G を計算し 5Hz ローパスをかける
     const k = dt / (1 / (2 * Math.PI * 5) + dt);
     for (let ri = 0; ri < this.riders.length; ri++) {
       const r = this.riders[ri];
       if (r.status === 'seated') {
-        r.g = riderGForce(this.ride.s, this.ride.v, this.ride.a, r.d2qTable, this.track.length, this.track.sampleStep, this.track.samples);
+        r.g = riderGForce(this.ride.s, this.ride.v, this.ride.a, r.d2qTable, this.track.length, this.track.sampleStep, this.track.samples, curSeatAngle);
       }
       this.filteredRider[ri].gz += k * (r.g.gz - this.filteredRider[ri].gz);
       this.filteredRider[ri].gy += k * (r.g.gy - this.filteredRider[ri].gy);
@@ -530,8 +702,23 @@ export class CoasterSim {
   }
 
   private seatPose(r: Rider) {
-    r.body.pos.set(r.seatX, 0.55, 0).applyQuaternion(this.car.quat).add(this.car.pos);
-    r.body.quat.copy(this.car.quat);
+    if (this.settings.vehicle === 'wing4d') {
+      const W = WING4D_SEAT;
+      // ピボット位置（回転軸）= 車両位置 + カートローカルでの横+高さオフセット
+      const pivot = new THREE.Vector3(r.seatX, W.pivotHeight, 0).applyQuaternion(this.car.quat).add(this.car.pos);
+      // 座席回転（tan 軸まわり）を車両の向きに重ねる
+      const seatRot = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 0, 1).applyQuaternion(this.car.quat), // ワールドでの tan 軸
+        THREE.MathUtils.degToRad(r.seatAngleDeg),
+      );
+      r.body.quat.copy(this.car.quat).premultiply(seatRot);
+      // 乗客の胸の位置 = ピボット + 座席の「上」方向（回転後の nor）× chestFromPivot
+      const norDir = new THREE.Vector3(0, 1, 0).applyQuaternion(r.body.quat);
+      r.body.pos.copy(pivot).addScaledVector(norDir, W.chestFromPivot);
+    } else {
+      r.body.pos.set(r.seatX, 0.55, 0).applyQuaternion(this.car.quat).add(this.car.pos);
+      r.body.quat.copy(this.car.quat);
+    }
   }
 
   private log(kind: SimEvent['kind'], code: Exclude<SimEventCode, 'eject'>, text: string) {
@@ -545,5 +732,5 @@ export class CoasterSim {
 
 export function createSim(design: CourseDesign, settings: SimSettings) {
   const track = buildSimTrack(design, settings);
-  return new CoasterSim(track, settings);
+  return new CoasterSim(track, settings, design);
 }
