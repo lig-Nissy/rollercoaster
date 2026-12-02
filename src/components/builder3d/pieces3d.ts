@@ -96,7 +96,7 @@ function pitchRotate(
   deg: number,
 ): { tan: THREE.Vector3; up: THREE.Vector3 } {
   const axis = new THREE.Vector3().crossVectors(tan, up).normalize();
-  const q = new THREE.Quaternion().setFromAxisAngle(axis, (-deg * Math.PI) / 180);
+  const q = new THREE.Quaternion().setFromAxisAngle(axis, (deg * Math.PI) / 180);
   return {
     tan: tan.clone().applyQuaternion(q).normalize(),
     up: up.clone().applyQuaternion(q).normalize(),
