@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PIECES_3D, type Piece3DKind, type PlacedPiece } from './pieces3d';
 import { buildCourseFromPieces } from './courseBuilder3d';
 import { BuilderScene } from './BuilderScene';
+import { pickRandomMissions, type Mission } from './missions';
 
 type Category = 'basic' | 'slope' | 'advanced' | 'special';
 const CATEGORY_LABEL: Record<Category, string> = {
@@ -31,6 +32,11 @@ export default function Builder3D() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(true);
+  const [missions, setMissions] = useState<Mission[]>([]);
+  const rerollMissions = useCallback(() => setMissions(pickRandomMissions(2)), []);
+  useEffect(() => {
+    setMissions(pickRandomMissions(2));
+  }, []);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -166,8 +172,9 @@ export default function Builder3D() {
     if (pieces.length < 2) return null;
     const r = buildCourseFromPieces(pieces);
     if (!r.ok) return null;
-    return `/simulator?course=${encodeURIComponent(JSON.stringify(r.design))}`;
-  }, [pieces]);
+    const missionParam = missions.length > 0 ? `&missions=${missions.map((m) => m.id).join(',')}` : '';
+    return `/simulator?course=${encodeURIComponent(JSON.stringify(r.design))}${missionParam}`;
+  }, [pieces, missions]);
 
   const checkBuild = useCallback(() => {
     const r = buildCourseFromPieces(pieces);
@@ -237,6 +244,28 @@ export default function Builder3D() {
           <div>クリック：ピース選択</div>
           <div>パレットからドラッグ&ドロップで配置</div>
           <div>Delete：選択中を削除</div>
+        </div>
+
+        {/* ミッション */}
+        <div className="absolute left-3 top-32 w-72 rounded-xl border border-amber-400/40 bg-black/70 p-3 text-xs text-slate-200 shadow-lg backdrop-blur">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="text-sm font-bold text-amber-300">🎯 今回のミッション</div>
+            <button
+              onClick={rerollMissions}
+              className="rounded bg-white/10 px-2 py-0.5 text-[10px] hover:bg-white/20"
+              title="お題をシャッフル"
+            >
+              🔄 ふり直し
+            </button>
+          </div>
+          <ul className="space-y-2">
+            {missions.map((m) => (
+              <li key={m.id} className="rounded bg-white/5 px-2 py-1.5">
+                <div className="font-bold text-amber-200">{m.title}</div>
+                <div className="text-slate-300">{m.description}</div>
+              </li>
+            ))}
+          </ul>
         </div>
 
         {/* 選択表示 */}
