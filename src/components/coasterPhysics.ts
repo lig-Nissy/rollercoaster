@@ -115,7 +115,8 @@ export function createPhysics(track: Track, params: Partial<PhysicsParams> = {})
 
       switch (fr.zone) {
         case 'station': {
-          const diff = p.stationSpeed - state.v;
+          const target = fr.zoneSpeed ?? p.stationSpeed;
+          const diff = target - state.v;
           // 発車はゆっくり、速く入ってきたときはブレーキと同じ強さで止める
           a = THREE.MathUtils.clamp(diff / h, -p.brakeDecel, p.stationAccel);
           break;
