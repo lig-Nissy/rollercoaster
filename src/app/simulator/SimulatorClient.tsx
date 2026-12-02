@@ -7,15 +7,16 @@ import type { CourseDesign } from '@/components/coasterTrack';
 
 function SimulatorWithParams() {
   const params = useSearchParams();
+  const courseRaw = params.get('course');
+
   const initialDesign = useMemo<CourseDesign | undefined>(() => {
-    const raw = params.get('course');
-    if (!raw) return undefined;
+    if (!courseRaw) return undefined;
     try {
-      return JSON.parse(raw) as CourseDesign;
+      return JSON.parse(courseRaw) as CourseDesign;
     } catch {
       return undefined;
     }
-  }, [params]);
+  }, [courseRaw]);
 
   const missionIds = useMemo<string[]>(() => {
     const raw = params.get('missions');
@@ -25,7 +26,8 @@ function SimulatorWithParams() {
 
   const fromBuilder = params.get('from') === 'builder';
 
-  return <CoasterSimulator initialDesign={initialDesign} missionIds={missionIds} fromBuilder={fromBuilder} />;
+  // course パラメータが変わったら CoasterSimulator を完全に作り直す
+  return <CoasterSimulator key={courseRaw ?? 'default'} initialDesign={initialDesign} missionIds={missionIds} fromBuilder={fromBuilder} />;
 }
 
 export default function SimulatorClient() {
