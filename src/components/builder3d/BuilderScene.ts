@@ -145,9 +145,6 @@ export class BuilderScene {
     const steel = new THREE.MeshStandardMaterial({ color: 0xaab4bd, metalness: 0.8, roughness: 0.3 });
     const samples = track.samples;
 
-    // 中央チューブ
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(track.curve, Math.round(track.length * 2), 0.08, 6, true), steel));
-
     // 左右レール
     const left: THREE.Vector3[] = [];
     const right: THREE.Vector3[] = [];
@@ -288,9 +285,6 @@ export class BuilderScene {
     const steel = new THREE.MeshStandardMaterial({ color: 0xaab4bd, metalness: 0.8, roughness: 0.3 });
     const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
     const segCount = Math.max(32, pts.length * 8);
-
-    // 中央チューブ
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, segCount, 0.08, 6, false), steel));
 
     // Frenet フレームでレール・枕木位置を決める
     const samples: { pos: THREE.Vector3; tan: THREE.Vector3; bin: THREE.Vector3; nor: THREE.Vector3; zone: Zone }[] = [];

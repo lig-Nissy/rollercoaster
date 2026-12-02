@@ -123,9 +123,6 @@ export default function RollerCoaster() {
 
     const steelMat = new THREE.MeshStandardMaterial({ color: 0xaaaaaa, metalness: 0.8, roughness: 0.3 });
 
-    // Center tube
-    scene.add(new THREE.Mesh(new THREE.TubeGeometry(track.curve, 2400, 0.08, 6, true), steelMat));
-
     // Side rails — バンク込みの bin（右方向）で左右にずらす
     const RAIL_STEP = 2; // サンプル 2 個ごと（約 1m）
     const leftRailPoints: THREE.Vector3[] = [];
