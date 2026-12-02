@@ -13,7 +13,11 @@ export type BuildResult3D =
   | { ok: true; design: CourseDesign }
   | { ok: false; error: string };
 
-export function buildCourseFromPieces(pieces: PlacedPiece[]): BuildResult3D {
+export function buildCourseFromPieces(
+  pieces: PlacedPiece[],
+  options: { closed?: boolean } = {},
+): BuildResult3D {
+  const closed = options.closed !== false;
   if (pieces.length === 0) {
     return { ok: false, error: 'ピースがありません' };
   }
@@ -39,7 +43,6 @@ export function buildCourseFromPieces(pieces: PlacedPiece[]): BuildResult3D {
   const labelFor = (i: number, side: 'in' | 'out') => `p${i}-${side}`;
 
   // 駅ゾーン：先頭 station ピース全体
-  const stationInLabel = labelFor(0, 'in');
   const stationOutLabel = labelFor(0, 'out');
   // リフトゾーン：lift ピース
   // ブレーキゾーン：brake ピース
@@ -103,7 +106,29 @@ export function buildCourseFromPieces(pieces: PlacedPiece[]): BuildResult3D {
 
   // 駅ゾーン：最後のピースの出口から駅の入口まで
   const lastPieceOutLabel = labelFor(built.length - 1, 'out');
-  zones.unshift({ kind: 'station', from: lastPieceOutLabel, to: stationOutLabel });
+
+  if (closed) {
+    zones.unshift({ kind: 'station', from: lastPieceOutLabel, to: stationOutLabel });
+  } else {
+    // 未連結：末尾の出口方向に線路を少し延ばしてから、空中で切れたように
+    // 急降下しつつ駅の裏側に戻るダミー延長を追加（列車は空中から落下する）
+    const lastBuilt = built[built.length - 1];
+    const exit = lastBuilt.geom.exit;
+    const extendLen = 12; // 出口の先にまっすぐ伸ばす距離
+    const extTan = exit.tan.clone().normalize();
+    const extEnd = exit.pos.clone().addScaledVector(extTan, extendLen);
+    const extLabel = 'ext-end';
+    waypoints.push([extEnd.x, extEnd.z, extEnd.y, 3, extLabel] as Waypoint);
+
+    // 駅入口の少し手前まで、ゆるやかに降ろして戻る中継点
+    const stationEntry = built[0].geom.waypoints[0].pos;
+    const mid = extEnd.clone().add(stationEntry).multiplyScalar(0.5);
+    mid.y = Math.max(0, Math.min(extEnd.y, stationEntry.y) - 2);
+    waypoints.push([mid.x, mid.z, mid.y, 10, undefined] as Waypoint);
+
+    // 「末尾の延長～駅の手前～駅の入口」を駅ゾーン扱いにして減速させる
+    zones.unshift({ kind: 'brake', from: extLabel, to: stationOutLabel });
+  }
 
   const design: CourseDesign = {
     waypoints,
