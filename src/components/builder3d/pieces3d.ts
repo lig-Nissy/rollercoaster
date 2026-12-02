@@ -115,28 +115,33 @@ function advance(pos: THREE.Vector3, tan: THREE.Vector3, length: number): THREE.
 /** 直線 / 駅 / 巻き上げ / ブレーキなど、長さだけ違う水平直線ピース */
 function makeLine(length: number, dh: number = 0): (s: Socket) => PieceGeometry {
   return (s) => {
-    const mid = advance(s.pos, s.tan, length / 2);
-    mid.y += dh / 2;
-    const end = advance(s.pos, s.tan, length);
-    end.y += dh;
-    // 傾斜ピースは tan を傾ける
-    let exitTan = s.tan.clone();
-    let exitUp = s.up.clone();
-    if (dh !== 0) {
-      // 傾斜角 = atan(dh / horizontalLength)
-      const horizontal = length;
-      const slope = Math.atan2(dh, horizontal);
-      const r = pitchRotate(s.tan, s.up, (slope * 180) / Math.PI);
-      exitTan = r.tan;
-      exitUp = r.up;
+    if (dh === 0) {
+      const mid = advance(s.pos, s.tan, length / 2);
+      const end = advance(s.pos, s.tan, length);
+      return {
+        waypoints: [
+          { pos: s.pos.clone(), sigma: SIGMA },
+          { pos: mid, sigma: SIGMA },
+          { pos: end, sigma: SIGMA },
+        ],
+        exit: { pos: end, tan: s.tan.clone(), up: s.up.clone() },
+      };
     }
+    // 傾斜ピース：入口から一定勾配で tan を傾けた方向に進む
+    const slopeRad = Math.atan2(dh, length);
+    const slopeDeg = (slopeRad * 180) / Math.PI;
+    const { tan: slopeTan, up: slopeUp } = pitchRotate(s.tan, s.up, slopeDeg);
+    // 実際の移動距離（斜面距離）
+    const dist = Math.sqrt(length * length + dh * dh);
+    const mid = s.pos.clone().addScaledVector(slopeTan, dist / 2);
+    const end = s.pos.clone().addScaledVector(slopeTan, dist);
     return {
       waypoints: [
         { pos: s.pos.clone(), sigma: SIGMA },
         { pos: mid, sigma: SIGMA },
         { pos: end, sigma: SIGMA },
       ],
-      exit: { pos: end, tan: exitTan, up: exitUp },
+      exit: { pos: end, tan: slopeTan, up: slopeUp },
     };
   };
 }

@@ -132,8 +132,6 @@ export class SimScene {
     const steel = new THREE.MeshStandardMaterial({ color: 0xaab4bd, metalness: 0.8, roughness: 0.3 });
     const samples = track.samples;
 
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(track.curve, Math.round(track.length * 2), 0.08, 6, true), steel));
-
     const left: THREE.Vector3[] = [];
     const right: THREE.Vector3[] = [];
     for (let i = 0; i < samples.length; i += 2) {
