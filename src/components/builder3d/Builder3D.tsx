@@ -65,6 +65,7 @@ export default function Builder3D() {
         0.05,
         Math.min(Math.PI / 2 - 0.05, sceneRef.current.orbit.elevation + dy * 0.01),
       );
+      sceneRef.current.userControlledCamera = true;
     };
     const onUp = () => { dragging = false; };
     const onWheel = (ev: WheelEvent) => {
@@ -72,6 +73,7 @@ export default function Builder3D() {
       ev.preventDefault();
       const s = Math.exp(ev.deltaY * 0.001);
       sceneRef.current.orbit.radius = Math.max(10, Math.min(300, sceneRef.current.orbit.radius * s));
+      sceneRef.current.userControlledCamera = true;
     };
     const el = scene.renderer.domElement;
     el.addEventListener('pointerdown', onDown);
@@ -96,6 +98,15 @@ export default function Builder3D() {
     sceneRef.current?.setPieces(pieces);
     sceneRef.current?.setGhost(pieces, ghost);
   }, [pieces, ghost]);
+
+  // E2E 用：window.__builder3d.setPieces(['station','lift','loop',...]) でピース列を注入できる
+  useEffect(() => {
+    (window as unknown as { __builder3d?: unknown }).__builder3d = {
+      setPieces: (kinds: Piece3DKind[]) => {
+        setPieces(kinds.map((k) => ({ id: genId(), kind: k })));
+      },
+    };
+  }, []);
 
   const addPiece = useCallback((kind: Piece3DKind) => {
     setPieces((prev) => [...prev, { id: genId(), kind }]);
@@ -261,6 +272,17 @@ export default function Builder3D() {
               🚀 走らせる
             </Link>
           )}
+          <button
+            onClick={() => {
+              if (sceneRef.current) {
+                sceneRef.current.userControlledCamera = false;
+                sceneRef.current.setPieces(pieces);
+              }
+            }}
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:border-white/30 hover:text-white"
+          >
+            全体表示
+          </button>
           <button
             onClick={reset}
             className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:border-white/30 hover:text-white"

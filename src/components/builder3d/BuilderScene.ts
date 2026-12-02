@@ -10,6 +10,8 @@
 
 import * as THREE from 'three';
 import { buildPieceChain, type PlacedPiece, type BuiltPiece, PIECES_3D_BY_KIND, initialSocket } from './pieces3d';
+import { buildCourseFromPieces } from './courseBuilder3d';
+import { buildTrack } from '../coasterTrack';
 
 export type Hover = { pieceId: string | null };
 
@@ -28,6 +30,8 @@ export class BuilderScene {
 
   /** orbit カメラ */
   orbit = { angle: Math.PI / 2, elevation: 0.6, radius: 80, target: new THREE.Vector3(0, 5, 20) };
+  /** ユーザーがカメラ操作したら以後の自動フィットは無効化 */
+  userControlledCamera = false;
   /** 選択中のピースID */
   selectedId: string | null = null;
 
@@ -91,11 +95,22 @@ export class BuilderScene {
   setPieces(pieces: PlacedPiece[]) {
     this.trackGroup.clear();
     const built = buildPieceChain(pieces);
-    for (const b of built) {
-      const mesh = this.buildPieceMesh(b);
-      mesh.userData.pieceId = b.piece.id;
-      this.trackGroup.add(mesh);
+
+    // 立体要素（loop / segment）を含む場合は buildTrack の samples で正確に描画する。
+    // そうでない場合は、ピースの waypoints を直接 CatmullRom で結ぶ簡易描画で十分。
+    const hasElement = built.some((b) => b.geom.element);
+    let drawnAsTrack = false;
+    if (hasElement && pieces.length >= 3) {
+      drawnAsTrack = this.drawAsTrack(pieces, built);
     }
+    if (!drawnAsTrack) {
+      for (const b of built) {
+        const mesh = this.buildPieceMesh(b);
+        mesh.userData.pieceId = b.piece.id;
+        this.trackGroup.add(mesh);
+      }
+    }
+
     // 末尾の出口を黄色マーカーで表示
     if (built.length > 0) {
       const tail = built[built.length - 1].geom.exit;
@@ -106,6 +121,84 @@ export class BuilderScene {
       this.marker.position.copy(init.pos);
       this.marker.visible = true;
     }
+
+    // コース全体の重心・サイズに応じて orbit ターゲットと距離を更新
+    this.fitCameraToTrack();
+  }
+
+  private fitCameraToTrack() {
+    if (this.userControlledCamera) return;
+    const box = new THREE.Box3();
+    const tmp = new THREE.Box3();
+    this.trackGroup.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        tmp.setFromObject(o);
+        box.union(tmp);
+      }
+    });
+    if (box.isEmpty()) return;
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const diag = size.length();
+    this.orbit.target.copy(center);
+    this.orbit.radius = Math.max(30, Math.min(300, diag * 1.2));
+    // 斜め前方からの俯瞰視点
+    this.orbit.angle = Math.PI * 0.75;
+    this.orbit.elevation = 0.5;
+  }
+
+  /**
+   * CourseDesign → buildTrack で全体の samples を取り、ピースごとに色分けして描画。
+   * 立体ループ・ロール・レイブンなどを実物に近い3D形状で表示できる。
+   * 成功したら true を返す。
+   */
+  private drawAsTrack(pieces: PlacedPiece[], built: BuiltPiece[]): boolean {
+    const r = buildCourseFromPieces(pieces);
+    if (!r.ok) return false;
+    let track;
+    try {
+      track = buildTrack(r.design, 0.5);
+    } catch {
+      return false;
+    }
+    // design.waypoints から各ピースの入口・出口ラベルの u 値を取り、ピースごとに samples を切り出す。
+    const d = r.design;
+    const labelToU = new Map<string, number>();
+    const planWaypointU: number[] = [];
+    // buildTrack 内の plan.waypointU は track には含まれない。代わりに、
+    // ラベル付きウェイポイントの pos と samples.pos との最近傍で u を推定する。
+    const labeledIdxs = d.waypoints
+      .map((w, i) => ({ i, label: w[4] as string | undefined, pos: new THREE.Vector3(w[0], w[2], w[1]) }))
+      .filter((w) => w.label);
+    const ss = track.samples;
+    for (const lw of labeledIdxs) {
+      let bestI = 0;
+      let bestD = Infinity;
+      for (let j = 0; j < ss.length; j++) {
+        const dd = ss[j].pos.distanceTo(lw.pos);
+        if (dd < bestD) { bestD = dd; bestI = j; }
+      }
+      if (lw.label) labelToU.set(lw.label, bestI);
+      planWaypointU.push(bestI);
+    }
+
+    for (let i = 0; i < built.length; i++) {
+      const b = built[i];
+      const inKey = i === 0 ? 'p0-in' : `p${i - 1}-out`;
+      const inIdx = labelToU.get(inKey);
+      const outIdx = labelToU.get(`p${i}-out`);
+      if (inIdx === undefined || outIdx === undefined) continue;
+      const lo = Math.min(inIdx, outIdx);
+      const hi = Math.max(inIdx, outIdx);
+      const slice = ss.slice(lo, hi + 1).map((s) => s.pos.clone());
+      if (slice.length < 2) continue;
+      const def = PIECES_3D_BY_KIND[b.piece.kind];
+      const color = new THREE.Color(def.color).getHex();
+      const mesh = this.buildTubeFromPoints(slice, color, 1);
+      mesh.userData.pieceId = b.piece.id;
+      this.trackGroup.add(mesh);
+    }
+    return true;
   }
 
   /** ゴースト（次に配置するピースのプレビュー）を表示 */
@@ -129,11 +222,15 @@ export class BuilderScene {
   }
 
   private buildPieceMeshRaw(wps: Array<{ pos: THREE.Vector3; sigma: number }>, color: number, opacity: number): THREE.Group {
-    const g = new THREE.Group();
-    if (wps.length < 2) return g;
     const pts = wps.map((w) => w.pos.clone());
+    return this.buildTubeFromPoints(pts, color, opacity);
+  }
+
+  private buildTubeFromPoints(pts: THREE.Vector3[], color: number, opacity: number): THREE.Group {
+    const g = new THREE.Group();
+    if (pts.length < 2) return g;
     const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
-    const tubeGeom = new THREE.TubeGeometry(curve, Math.max(8, pts.length * 4), 0.35, 8, false);
+    const tubeGeom = new THREE.TubeGeometry(curve, Math.max(8, pts.length * 2), 0.35, 8, false);
     const mat = new THREE.MeshStandardMaterial({
       color,
       metalness: 0.2,
