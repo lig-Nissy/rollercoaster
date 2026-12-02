@@ -50,43 +50,70 @@ export default function Builder3D() {
     };
     raf = requestAnimationFrame(loop);
 
-    let dragging = false;
-    let lastX = 0;
-    let lastY = 0;
+    type DragMode = 'orbit' | 'pan';
+    let drag: { mode: DragMode; lastX: number; lastY: number } | null = null;
+
+    const modeFor = (ev: PointerEvent): DragMode => {
+      // 右ドラッグ / 中ドラッグ / Shift+左 でパン、左ドラッグで回転
+      if (ev.button === 1 || ev.button === 2) return 'pan';
+      if (ev.shiftKey) return 'pan';
+      return 'orbit';
+    };
+
     const onDown = (ev: PointerEvent) => {
-      if (ev.button !== 0) return;
-      dragging = true;
-      lastX = ev.clientX;
-      lastY = ev.clientY;
+      if (ev.button !== 0 && ev.button !== 1 && ev.button !== 2) return;
+      drag = { mode: modeFor(ev), lastX: ev.clientX, lastY: ev.clientY };
       (ev.target as HTMLElement).setPointerCapture?.(ev.pointerId);
     };
     const onMove = (ev: PointerEvent) => {
-      if (!dragging || !sceneRef.current) return;
-      const dx = ev.clientX - lastX;
-      const dy = ev.clientY - lastY;
-      lastX = ev.clientX;
-      lastY = ev.clientY;
-      sceneRef.current.orbit.angle -= dx * 0.01;
-      sceneRef.current.orbit.elevation = Math.max(
-        0.05,
-        Math.min(Math.PI / 2 - 0.05, sceneRef.current.orbit.elevation + dy * 0.01),
-      );
-      sceneRef.current.userControlledCamera = true;
+      if (!drag || !sceneRef.current) return;
+      const dx = ev.clientX - drag.lastX;
+      const dy = ev.clientY - drag.lastY;
+      drag.lastX = ev.clientX;
+      drag.lastY = ev.clientY;
+      const scene = sceneRef.current;
+
+      if (drag.mode === 'orbit') {
+        scene.orbit.angle -= dx * 0.006;
+        // 下へドラッグ = 見下ろす（elevation を下げる）、上へドラッグ = 水平に近づける
+        scene.orbit.elevation = Math.max(
+          0.02,
+          Math.min(Math.PI / 2 - 0.02, scene.orbit.elevation - dy * 0.006),
+        );
+      } else {
+        // パン：画面上のドラッグ量を world の target 移動に変換
+        const perPx = scene.orbit.radius * 0.0025;
+        const a = scene.orbit.angle;
+        // 画面右方向 = world 上で angle+90° の方向
+        const rx = -Math.sin(a);
+        const rz = Math.cos(a);
+        // 画面上方向 = world 上で (angle 方向の水平逆) と y 軸の合成だが、単純化して angle 方向の水平逆を使う
+        const fx = -Math.cos(a);
+        const fz = -Math.sin(a);
+        scene.orbit.target.x -= (dx * rx + dy * fx) * perPx;
+        scene.orbit.target.z -= (dx * rz + dy * fz) * perPx;
+      }
+      scene.userControlledCamera = true;
     };
-    const onUp = () => { dragging = false; };
+    const onUp = () => { drag = null; };
     const onWheel = (ev: WheelEvent) => {
       if (!sceneRef.current) return;
       ev.preventDefault();
-      const s = Math.exp(ev.deltaY * 0.001);
-      sceneRef.current.orbit.radius = Math.max(10, Math.min(300, sceneRef.current.orbit.radius * s));
+      // 1ノッチ(100px)で約 1.08 倍 → 従来の 1/1.3 程度に鈍化
+      const s = Math.exp(ev.deltaY * 0.0008);
+      sceneRef.current.orbit.radius = Math.max(10, Math.min(500, sceneRef.current.orbit.radius * s));
       sceneRef.current.userControlledCamera = true;
     };
+    // 右クリックメニューを抑制（パン操作のため）
+    const onContextMenu = (ev: Event) => ev.preventDefault();
+
     const el = scene.renderer.domElement;
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
     el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('contextmenu', onContextMenu);
 
     return () => {
       cancelAnimationFrame(raf);
@@ -95,6 +122,7 @@ export default function Builder3D() {
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
       el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('contextmenu', onContextMenu);
       scene.dispose();
       sceneRef.current = null;
     };
@@ -239,7 +267,8 @@ export default function Builder3D() {
 
         {/* 左上：操作説明 */}
         <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/50 px-3 py-2 text-xs text-slate-300">
-          <div>ドラッグ：視点回転</div>
+          <div>左ドラッグ：視点回転</div>
+          <div>右 or Shift+ドラッグ：視点移動</div>
           <div>ホイール：ズーム</div>
           <div>クリック：ピース選択</div>
           <div>パレットからドラッグ&ドロップで配置</div>
