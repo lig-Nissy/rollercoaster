@@ -219,9 +219,6 @@ export default function Builder3D() {
         >
           {paletteOpen ? 'パレットを隠す' : 'パレットを表示'}
         </button>
-        <Link href="/builder" className="rounded-md px-3 py-1.5 text-sm text-slate-300 hover:bg-white/10">
-          2D ビルダーへ
-        </Link>
       </header>
 
       <div className="relative flex-1 overflow-hidden">
