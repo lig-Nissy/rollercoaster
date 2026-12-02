@@ -23,7 +23,9 @@ function SimulatorWithParams() {
     return raw.split(',').filter(Boolean);
   }, [params]);
 
-  return <CoasterSimulator initialDesign={initialDesign} missionIds={missionIds} />;
+  const fromBuilder = params.get('from') === 'builder';
+
+  return <CoasterSimulator initialDesign={initialDesign} missionIds={missionIds} fromBuilder={fromBuilder} />;
 }
 
 export default function SimulatorClient() {

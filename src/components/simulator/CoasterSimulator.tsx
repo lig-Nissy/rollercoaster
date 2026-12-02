@@ -136,9 +136,11 @@ const RIDER_TEXT: Record<RiderStatus, string> = {
 export default function CoasterSimulator({
   initialDesign,
   missionIds = [],
+  fromBuilder = false,
 }: {
   initialDesign?: CourseDesign;
   missionIds?: string[];
+  fromBuilder?: boolean;
 }) {
   const missions: Mission[] = useMemo(
     () => missionIds.map((id) => missionById(id)).filter((m): m is Mission => m !== null),
@@ -455,8 +457,8 @@ export default function CoasterSimulator({
 
         {/* 上の操作バー */}
         <header className="absolute inset-x-0 top-0 flex flex-wrap items-center gap-2 bg-gradient-to-b from-[#0d1b28cc] to-transparent px-4 pb-6 pt-3 text-white">
-          <Link href="/" className="rounded-md px-2 py-1 text-sm text-[#cfe0ee] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-[#ffc93c]">
-            ← トップへ
+          <Link href={fromBuilder ? '/builder-3d' : '/'} className="rounded-md px-2 py-1 text-sm text-[#cfe0ee] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-[#ffc93c]">
+            {fromBuilder ? '← ビルダーへ戻る' : '← トップへ'}
           </Link>
           <h1 className="mr-auto text-lg font-bold tracking-tight">コースターシミュレーター</h1>
           {snap.status === 'ready' ? (
@@ -698,6 +700,7 @@ export default function CoasterSimulator({
         <div className="flex-1 overflow-y-auto px-4 py-4">
           {tab === 'course' && (
             <div className="space-y-5">
+              {!fromBuilder && (
               <fieldset>
                 <legend className="mb-2 text-sm font-bold">ひな形</legend>
                 {(['safe', 'incident', 'replica'] as const).map((group) => {
@@ -723,6 +726,7 @@ export default function CoasterSimulator({
                   );
                 })}
               </fieldset>
+              )}
 
               <div>
                 <p className="mb-2 text-sm leading-relaxed text-[#4a5a68]">
