@@ -52,13 +52,15 @@ export function buildCourseFromPieces(pieces: PlacedPiece[]): BuildResult3D {
     const wp = geom.waypoints;
     const startIdx = i === 0 ? 0 : 1;
 
-    const inLabel = labelFor(i, 'in');
+    // ピース i の実際の「入口ウェイポイント」のラベル
+    // i=0 は p0-in、それ以外は前ピースの出口 (p{i-1}-out) が入口と同じ点
+    const inLabel = i === 0 ? labelFor(0, 'in') : labelFor(i - 1, 'out');
     const outLabel = labelFor(i, 'out');
 
     for (let j = startIdx; j < wp.length; j++) {
       const p = wp[j];
       let label: string | undefined;
-      if (j === 0) label = inLabel;
+      if (j === 0 && i === 0) label = inLabel;
       else if (j === wp.length - 1) label = outLabel;
 
       waypoints.push([p.pos.x, p.pos.z, p.pos.y, p.sigma, label] as Waypoint);
