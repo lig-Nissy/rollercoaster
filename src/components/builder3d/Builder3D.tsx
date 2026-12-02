@@ -199,7 +199,7 @@ export default function Builder3D() {
     const r = buildCourseFromPieces(pieces, { closed });
     if (!r.ok) return null;
     const missionParam = missions.length > 0 ? `&missions=${missions.map((m) => m.id).join(',')}` : '';
-    return `/simulator?course=${encodeURIComponent(JSON.stringify(r.design))}${missionParam}`;
+    return `/simulator?course=${encodeURIComponent(JSON.stringify(r.design))}${missionParam}&from=builder`;
   }, [pieces, missions, closed]);
 
   const checkBuild = useCallback(() => {
