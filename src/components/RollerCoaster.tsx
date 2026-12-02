@@ -445,10 +445,10 @@ export default function RollerCoaster() {
           </button>
           <div className="mt-6 flex flex-col items-center gap-2">
             <Link
-              href="/builder"
+              href="/builder-3d"
               className="inline-block rounded-full bg-orange-500/80 px-6 py-2 text-white backdrop-blur-sm hover:bg-orange-500 focus-visible:outline-2 focus-visible:outline-white"
             >
-              ⚡ クイックビルダーでコースを作る
+              🏗️ 3Dビルダーでコースを作る
             </Link>
             <Link
               href="/simulator"
