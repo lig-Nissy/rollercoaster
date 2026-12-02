@@ -161,7 +161,9 @@ export default function Builder3D() {
   }, [selectedId, removeSelected]);
 
   const simulatorUrl = useMemo(() => {
-    if (pieces.length < 4) return null;
+    // 駅のみでは走れないが、駅＋他ピース1個以上あれば試運転可能
+    // 未完成コースでも末尾→駅入口は自動で曲線補間されるので、脱線・落下しながら走る
+    if (pieces.length < 2) return null;
     const r = buildCourseFromPieces(pieces);
     if (!r.ok) return null;
     return `/simulator?course=${encodeURIComponent(JSON.stringify(r.design))}`;
@@ -269,7 +271,7 @@ export default function Builder3D() {
               href={simulatorUrl}
               className="rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold hover:bg-orange-400"
             >
-              🚀 走らせる
+              🚀 試運転する
             </Link>
           )}
           <button
