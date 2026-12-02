@@ -1,0 +1,385 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PIECES_3D, type Piece3DKind, type PlacedPiece } from './pieces3d';
+import { buildCourseFromPieces } from './courseBuilder3d';
+import { BuilderScene } from './BuilderScene';
+
+type Category = 'basic' | 'slope' | 'advanced' | 'special';
+const CATEGORY_LABEL: Record<Category, string> = {
+  basic: '基本',
+  slope: '高低差',
+  special: '駅・制動',
+  advanced: '立体要素',
+};
+
+const DRAG_MIME = 'application/x-piece3d-kind';
+
+let nextId = 2;
+function genId() {
+  return `p${nextId++}`;
+}
+
+export default function Builder3D() {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<BuilderScene | null>(null);
+  const [pieces, setPieces] = useState<PlacedPiece[]>([
+    { id: 'p1', kind: 'station' },
+  ]);
+  const [ghost, setGhost] = useState<Piece3DKind | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(true);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const scene = new BuilderScene(containerRef.current);
+    sceneRef.current = scene;
+
+    let raf = 0;
+    const loop = () => {
+      scene.render();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    const onDown = (ev: PointerEvent) => {
+      if (ev.button !== 0) return;
+      dragging = true;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      (ev.target as HTMLElement).setPointerCapture?.(ev.pointerId);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging || !sceneRef.current) return;
+      const dx = ev.clientX - lastX;
+      const dy = ev.clientY - lastY;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      sceneRef.current.orbit.angle -= dx * 0.01;
+      sceneRef.current.orbit.elevation = Math.max(
+        0.05,
+        Math.min(Math.PI / 2 - 0.05, sceneRef.current.orbit.elevation + dy * 0.01),
+      );
+    };
+    const onUp = () => { dragging = false; };
+    const onWheel = (ev: WheelEvent) => {
+      if (!sceneRef.current) return;
+      ev.preventDefault();
+      const s = Math.exp(ev.deltaY * 0.001);
+      sceneRef.current.orbit.radius = Math.max(10, Math.min(300, sceneRef.current.orbit.radius * s));
+    };
+    const el = scene.renderer.domElement;
+    el.addEventListener('pointerdown', onDown);
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointercancel', onUp);
+    el.addEventListener('wheel', onWheel, { passive: false });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener('pointerdown', onDown);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointercancel', onUp);
+      el.removeEventListener('wheel', onWheel);
+      scene.dispose();
+      sceneRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    sceneRef.current?.setPieces(pieces);
+    sceneRef.current?.setGhost(pieces, ghost);
+  }, [pieces, ghost]);
+
+  const addPiece = useCallback((kind: Piece3DKind) => {
+    setPieces((prev) => [...prev, { id: genId(), kind }]);
+    setError(null);
+  }, []);
+
+  const removeLast = useCallback(() => {
+    setPieces((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const removeSelected = useCallback(() => {
+    if (!selectedId) return;
+    setPieces((prev) => prev.filter((p) => p.id !== selectedId || p.kind === 'station'));
+    setSelectedId(null);
+  }, [selectedId]);
+
+  const reset = useCallback(() => {
+    setPieces([{ id: 'p1', kind: 'station' }]);
+    setSelectedId(null);
+    setError(null);
+  }, []);
+
+  useEffect(() => {
+    const el = sceneRef.current?.renderer.domElement;
+    if (!el) return;
+    const onClick = (ev: MouseEvent) => {
+      if (!sceneRef.current) return;
+      const rect = el.getBoundingClientRect();
+      const ndcX = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      const pickedId = sceneRef.current.pickPiece(ndcX, ndcY);
+      setSelectedId(pickedId);
+    };
+    el.addEventListener('click', onClick);
+    return () => el.removeEventListener('click', onClick);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Delete' || ev.key === 'Backspace') {
+        if (selectedId) {
+          ev.preventDefault();
+          removeSelected();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedId, removeSelected]);
+
+  const simulatorUrl = useMemo(() => {
+    if (pieces.length < 4) return null;
+    const r = buildCourseFromPieces(pieces);
+    if (!r.ok) return null;
+    return `/simulator?course=${encodeURIComponent(JSON.stringify(r.design))}`;
+  }, [pieces]);
+
+  const checkBuild = useCallback(() => {
+    const r = buildCourseFromPieces(pieces);
+    if (!r.ok) setError(r.error);
+    else setError(null);
+  }, [pieces]);
+
+  const grouped: Record<Category, typeof PIECES_3D> = {
+    basic: [],
+    slope: [],
+    special: [],
+    advanced: [],
+  };
+  for (const p of PIECES_3D) grouped[p.category].push(p);
+
+  // パレットからのドラッグ開始
+  const handleDragStart = (ev: React.DragEvent, kind: Piece3DKind) => {
+    ev.dataTransfer.setData(DRAG_MIME, kind);
+    ev.dataTransfer.effectAllowed = 'copy';
+    setGhost(kind);
+  };
+  const handleDragEnd = () => setGhost(null);
+
+  // 3Dビュー上でドラッグオーバー → ゴースト表示継続
+  const handleDragOver = (ev: React.DragEvent) => {
+    if (ev.dataTransfer.types.includes(DRAG_MIME)) {
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'copy';
+    }
+  };
+  const handleDrop = (ev: React.DragEvent) => {
+    const kind = ev.dataTransfer.getData(DRAG_MIME) as Piece3DKind;
+    if (!kind) return;
+    ev.preventDefault();
+    addPiece(kind);
+    setGhost(null);
+  };
+
+  return (
+    <div className="flex h-dvh flex-col bg-[#0f172a] text-white">
+      <header className="flex items-center gap-3 border-b border-white/10 bg-[#1e293b] px-4 py-3">
+        <Link href="/" className="rounded-md px-2 py-1 text-sm text-slate-300 hover:bg-white/10">
+          ← トップへ
+        </Link>
+        <h1 className="mr-auto font-bold tracking-tight">🏗️ 3Dビルダー</h1>
+        <button
+          onClick={() => setPaletteOpen((v) => !v)}
+          className="rounded-md bg-sky-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-sky-500"
+        >
+          {paletteOpen ? 'パレットを隠す' : 'パレットを表示'}
+        </button>
+        <Link href="/builder" className="rounded-md px-3 py-1.5 text-sm text-slate-300 hover:bg-white/10">
+          2D ビルダーへ
+        </Link>
+      </header>
+
+      <div className="relative flex-1 overflow-hidden">
+        {/* 3Dビュー（全面） */}
+        <div
+          ref={containerRef}
+          className="h-full w-full"
+          onDragOver={handleDragOver}
+          onDrop={handleDrop}
+        />
+
+        {/* 左上：操作説明 */}
+        <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/50 px-3 py-2 text-xs text-slate-300">
+          <div>ドラッグ：視点回転</div>
+          <div>ホイール：ズーム</div>
+          <div>クリック：ピース選択</div>
+          <div>パレットからドラッグ&ドロップで配置</div>
+          <div>Delete：選択中を削除</div>
+        </div>
+
+        {/* 選択表示 */}
+        {selectedId && (
+          <div className="absolute right-3 top-3 rounded-md bg-black/60 px-3 py-2 text-xs">
+            選択中: {selectedId}
+            <button onClick={removeSelected} className="ml-2 rounded bg-red-500 px-2 py-0.5 text-white">削除</button>
+          </div>
+        )}
+
+        {/* 下部：操作バー */}
+        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 gap-2 rounded-xl bg-black/60 px-3 py-2 backdrop-blur">
+          <div className="self-center text-xs text-slate-300">配置済み: {pieces.length}</div>
+          <button
+            onClick={removeLast}
+            disabled={pieces.length <= 1}
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-xs hover:border-white/30 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            末尾を取り消す
+          </button>
+          <button
+            onClick={checkBuild}
+            className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-bold hover:bg-sky-400"
+          >
+            コース確認
+          </button>
+          {simulatorUrl && (
+            <Link
+              href={simulatorUrl}
+              className="rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold hover:bg-orange-400"
+            >
+              🚀 走らせる
+            </Link>
+          )}
+          <button
+            onClick={reset}
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:border-white/30 hover:text-white"
+          >
+            リセット
+          </button>
+        </div>
+
+        {error && (
+          <div className="absolute bottom-16 left-1/2 -translate-x-1/2 rounded-lg border border-red-500/40 bg-red-900/70 px-3 py-2 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        {/* フローティングパレット */}
+        {paletteOpen && (
+          <FloatingPalette
+            grouped={grouped}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
+            onClose={() => setPaletteOpen(false)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// -----------------------------------------------------------------------------
+// フローティングパレット（ドラッグで移動可能・開閉可能）
+// -----------------------------------------------------------------------------
+
+function FloatingPalette({
+  grouped,
+  onDragStart,
+  onDragEnd,
+  onClose,
+}: {
+  grouped: Record<Category, typeof PIECES_3D>;
+  onDragStart: (ev: React.DragEvent, kind: Piece3DKind) => void;
+  onDragEnd: () => void;
+  onClose: () => void;
+}) {
+  const [pos, setPos] = useState({ x: 16, y: 16 });
+  const [collapsed, setCollapsed] = useState(false);
+  const draggingRef = useRef<{ dx: number; dy: number } | null>(null);
+
+  const onHeaderDown = (ev: React.PointerEvent) => {
+    if (ev.target instanceof HTMLButtonElement) return;
+    draggingRef.current = { dx: ev.clientX - pos.x, dy: ev.clientY - pos.y };
+    (ev.target as HTMLElement).setPointerCapture(ev.pointerId);
+  };
+  const onHeaderMove = (ev: React.PointerEvent) => {
+    if (!draggingRef.current) return;
+    setPos({
+      x: Math.max(0, ev.clientX - draggingRef.current.dx),
+      y: Math.max(0, ev.clientY - draggingRef.current.dy),
+    });
+  };
+  const onHeaderUp = () => { draggingRef.current = null; };
+
+  return (
+    <div
+      className="absolute w-64 rounded-xl border border-white/10 bg-[#1e293b]/95 shadow-2xl backdrop-blur"
+      style={{ right: pos.x, top: pos.y }}
+    >
+      <div
+        onPointerDown={onHeaderDown}
+        onPointerMove={onHeaderMove}
+        onPointerUp={onHeaderUp}
+        onPointerCancel={onHeaderUp}
+        className="flex cursor-move items-center justify-between rounded-t-xl border-b border-white/10 bg-[#0f172a]/80 px-3 py-2"
+      >
+        <span className="text-xs font-bold text-slate-200">🧩 ピースパレット</span>
+        <div className="flex gap-1">
+          <button
+            onClick={() => setCollapsed((v) => !v)}
+            className="rounded px-1.5 py-0.5 text-xs text-slate-400 hover:bg-white/10"
+          >
+            {collapsed ? '▼' : '▲'}
+          </button>
+          <button
+            onClick={onClose}
+            className="rounded px-1.5 py-0.5 text-xs text-slate-400 hover:bg-white/10"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+      {!collapsed && (
+        <div className="max-h-[70vh] overflow-y-auto p-3">
+          {(Object.keys(grouped) as Category[]).map((cat) => (
+            <div key={cat} className="mb-3">
+              <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+                {CATEGORY_LABEL[cat]}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {grouped[cat].map((p) => (
+                  <div
+                    key={p.kind}
+                    draggable={p.kind !== 'station'}
+                    onDragStart={(ev) => onDragStart(ev, p.kind)}
+                    onDragEnd={onDragEnd}
+                    className={`flex items-center gap-1.5 rounded-lg border border-white/10 px-2 py-1.5 text-xs transition-colors ${
+                      p.kind === 'station'
+                        ? 'cursor-default opacity-40'
+                        : 'cursor-grab hover:border-sky-400/60 hover:bg-sky-500/10 active:cursor-grabbing'
+                    }`}
+                    title={p.kind === 'station' ? '駅はコース先頭に固定' : `ドラッグして3Dビューに配置：${p.label}`}
+                  >
+                    <span className="text-base">{p.emoji}</span>
+                    <span className="truncate">{p.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
