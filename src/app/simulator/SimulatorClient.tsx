@@ -17,7 +17,13 @@ function SimulatorWithParams() {
     }
   }, [params]);
 
-  return <CoasterSimulator initialDesign={initialDesign} />;
+  const missionIds = useMemo<string[]>(() => {
+    const raw = params.get('missions');
+    if (!raw) return [];
+    return raw.split(',').filter(Boolean);
+  }, [params]);
+
+  return <CoasterSimulator initialDesign={initialDesign} missionIds={missionIds} />;
 }
 
 export default function SimulatorClient() {

@@ -1,12 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CourseDesign, Track, Waypoint } from '../coasterTrack';
 import { evaluateCourse, type SafetyReport } from '../coasterSafety';
 import CourseEditor, { type TrackPoint } from './CourseEditor';
 import { LateralGauge, TelemetryChart, VerticalGauge } from './Gauges';
 import { clonePreset, EXPECT_LABEL, PRESETS, type Preset } from './presets';
+import { collectMetrics, computeScore, type ScoreResult } from './scoring';
+import { missionById, type Mission } from '../builder3d/missions';
 import { SimScene, type CameraMode } from './SimScene';
 import {
   buildSimTrack,
@@ -131,7 +133,25 @@ const RIDER_TEXT: Record<RiderStatus, string> = {
   landed: '地面に落下',
 };
 
-export default function CoasterSimulator({ initialDesign }: { initialDesign?: CourseDesign }) {
+export default function CoasterSimulator({
+  initialDesign,
+  missionIds = [],
+}: {
+  initialDesign?: CourseDesign;
+  missionIds?: string[];
+}) {
+  const missions: Mission[] = useMemo(
+    () => missionIds.map((id) => missionById(id)).filter((m): m is Mission => m !== null),
+    [missionIds],
+  );
+  const [result, setResult] = useState<{
+    score: ScoreResult;
+    missionResults: { mission: Mission; cleared: boolean }[];
+    reason: 'completed' | 'wrecked';
+  } | null>(null);
+  const [crashShake, setCrashShake] = useState(0);
+  const prevStatusRef = useRef<TrainStatus>('ready');
+  const prevLapsRef = useRef(0);
   const [presetId, setPresetId] = useState(initialDesign ? '' : 'standard');
   const [design, setDesign] = useState<CourseDesign>(() => initialDesign ?? clonePreset('standard'));
   const [settings, setSettings] = useState<SimSettings>(DEFAULT_SETTINGS);
@@ -329,6 +349,61 @@ export default function CoasterSimulator({ initialDesign }: { initialDesign?: Co
     }, 30);
   };
 
+  const missionsRef = useRef(missions);
+  useEffect(() => { missionsRef.current = missions; }, [missions]);
+
+  const makeResult = useCallback((reason: 'completed' | 'wrecked') => {
+    const sim = simRef.current;
+    if (!sim) return;
+    const metrics = collectMetrics(sim);
+    const score = computeScore(metrics);
+    const missionResults = missionsRef.current.map((m) => ({
+      mission: m,
+      cleared: m.check(metrics),
+    }));
+    setResult({ score, missionResults, reason });
+  }, []);
+
+  // 完走・脱線を検知してスコア画面を出す
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    const cur = snap.status;
+    const wrecking = (cur === 'derailed' || cur === 'wrecked') && prev !== 'derailed' && prev !== 'wrecked';
+    prevStatusRef.current = cur;
+
+    if (wrecking) {
+      setCrashShake(1);
+      window.setTimeout(() => makeResult('wrecked'), 1800);
+    }
+  }, [snap.status, makeResult]);
+
+  useEffect(() => {
+    if (snap.laps > prevLapsRef.current && snap.laps >= 1) {
+      prevLapsRef.current = snap.laps;
+      makeResult('completed');
+    }
+  }, [snap.laps, makeResult]);
+
+  // 画面シェイクをフェードアウト
+  const shakeActive = crashShake > 0;
+  useEffect(() => {
+    if (!shakeActive) return;
+    let raf = 0;
+    const tick = () => {
+      setCrashShake((s) => Math.max(0, s - 0.02));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [shakeActive]);
+
+  const resetAndClose = () => {
+    setResult(null);
+    prevLapsRef.current = 0;
+    prevStatusRef.current = 'ready';
+    reset();
+  };
+
   const sel = selected !== null ? design.waypoints[selected] : null;
   const restraint = RESTRAINTS[settings.restraint];
   const failed = snap.status === 'derailed' || snap.status === 'wrecked' || snap.riders.some((r) => r.status !== 'seated');
@@ -343,7 +418,17 @@ export default function CoasterSimulator({ initialDesign }: { initialDesign?: Co
     <div className="relative flex h-dvh flex-col bg-[#e9eef2] text-[#13202b] lg:flex-row">
       {/* ===== 3D ビュー ===== */}
       <section className="relative min-h-[55dvh] flex-1 overflow-hidden lg:min-h-0" aria-label="シミュレーション画面">
-        <div ref={containerRef} className="absolute inset-0 cursor-grab active:cursor-grabbing" />
+        <div
+          ref={containerRef}
+          className="absolute inset-0 cursor-grab active:cursor-grabbing"
+          style={
+            crashShake > 0
+              ? {
+                  transform: `translate(${(Math.random() - 0.5) * crashShake * 18}px, ${(Math.random() - 0.5) * crashShake * 18}px)`,
+                }
+              : undefined
+          }
+        />
 
         {/* 視界（高い G で暗く、強い負の G で赤く） */}
         {camera === 'rider' && (
@@ -467,6 +552,111 @@ export default function CoasterSimulator({ initialDesign }: { initialDesign?: Co
         {buildError && (
           <div role="alert" className="absolute left-1/2 top-1/2 w-[min(440px,calc(100%-32px))] -translate-x-1/2 -translate-y-1/2 rounded-md bg-white px-4 py-3 text-sm text-[#13202b] shadow-lg">
             {buildError}
+          </div>
+        )}
+
+        {/* ミッション表示（右上） */}
+        {missions.length > 0 && !result && (
+          <div className="pointer-events-none absolute left-4 top-20 w-72 rounded-xl border border-amber-400/50 bg-black/60 p-3 text-xs text-white shadow-lg backdrop-blur">
+            <div className="mb-1.5 text-sm font-bold text-amber-300">🎯 ミッション</div>
+            <ul className="space-y-1.5">
+              {missions.map((m) => (
+                <li key={m.id} className="rounded bg-white/5 px-2 py-1">
+                  <div className="font-bold text-amber-200">{m.title}</div>
+                  <div className="text-[11px] text-slate-200">{m.description}</div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* クラッシュフラッシュ */}
+        {crashShake > 0.6 && (
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{ background: `rgba(255,255,255,${(crashShake - 0.6) * 1.2})` }}
+          />
+        )}
+        {crashShake > 0 && (
+          <div
+            className="pointer-events-none absolute left-1/2 top-1/3 -translate-x-1/2 text-7xl font-black text-red-500"
+            style={{
+              textShadow: '0 0 20px rgba(255,255,255,0.9), 0 0 40px rgba(255,0,0,0.8)',
+              transform: `translateX(-50%) scale(${1 + crashShake * 0.3}) rotate(${(crashShake - 0.5) * 10}deg)`,
+              opacity: crashShake,
+            }}
+          >
+            💥 CRASH!
+          </div>
+        )}
+
+        {/* スコア画面 */}
+        {result && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-2xl bg-white p-6 text-[#13202b] shadow-2xl">
+              <div className="text-center">
+                <div className="text-xs font-bold uppercase tracking-widest text-[#5b6b79]">
+                  {result.reason === 'completed' ? '🎉 完走！' : '💥 走破失敗'}
+                </div>
+                <div className="mt-2 text-3xl font-bold">{result.score.title}</div>
+                <div className="mt-3 text-5xl tabular-nums">
+                  {'★'.repeat(result.score.stars)}
+                  <span className="text-[#c9d3dc]">{'★'.repeat(5 - result.score.stars)}</span>
+                </div>
+                <div className="mt-1 text-sm text-[#5b6b79]">合計 {result.score.total} 点</div>
+              </div>
+
+              <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                <dt className="text-[#5b6b79]">スリル度</dt>
+                <dd className="text-right font-bold">{result.score.breakdown.thrill}</dd>
+                <dt className="text-[#5b6b79]">多彩さ</dt>
+                <dd className="text-right font-bold">{result.score.breakdown.variety}</dd>
+                <dt className="text-[#5b6b79]">コース長</dt>
+                <dd className="text-right font-bold">{result.score.breakdown.length}</dd>
+                <dt className="text-[#5b6b79]">安定度</dt>
+                <dd className="text-right font-bold">{result.score.breakdown.safety}</dd>
+              </dl>
+
+              <div className="mt-4 rounded-md bg-[#f5f7f9] px-3 py-2 text-xs text-[#4a5a68]">
+                最高速度 {result.score.metrics.maxSpeedKmh.toFixed(0)} km/h ・
+                最大G {result.score.metrics.maxGz.toFixed(1)} ・
+                最小G {result.score.metrics.minGz.toFixed(1)} ・
+                ループ {result.score.metrics.loopCount} ・
+                全長 {result.score.metrics.courseLengthM.toFixed(0)}m
+              </div>
+
+              {result.missionResults.length > 0 && (
+                <div className="mt-4">
+                  <div className="mb-1.5 text-sm font-bold">🎯 ミッション結果</div>
+                  <ul className="space-y-1">
+                    {result.missionResults.map((mr) => (
+                      <li
+                        key={mr.mission.id}
+                        className={`rounded px-2 py-1.5 text-xs ${mr.cleared ? 'bg-emerald-100 text-emerald-900' : 'bg-[#f5f7f9] text-[#5b6b79]'}`}
+                      >
+                        <span className="mr-1 font-bold">{mr.cleared ? '✅' : '❌'}</span>
+                        <span className="font-bold">{mr.mission.title}</span> ― {mr.mission.description}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="mt-6 flex gap-2">
+                <button
+                  onClick={resetAndClose}
+                  className="flex-1 rounded-md bg-[#13202b] px-4 py-2 text-sm font-bold text-white hover:bg-[#1f3240]"
+                >
+                  もう一度
+                </button>
+                <Link
+                  href="/builder-3d"
+                  className="flex-1 rounded-md bg-orange-500 px-4 py-2 text-center text-sm font-bold text-white hover:bg-orange-400"
+                >
+                  🏗️ ビルダーへ
+                </Link>
+              </div>
+            </div>
           </div>
         )}
 
