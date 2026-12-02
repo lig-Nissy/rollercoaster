@@ -32,6 +32,7 @@ export default function Builder3D() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(true);
+  const [listOpen, setListOpen] = useState(false);
   const [closed, setClosed] = useState(false);
   const [missions, setMissions] = useState<Mission[]>([]);
   const rerollMissions = useCallback(() => setMissions(pickRandomMissions(2)), []);
@@ -142,10 +143,18 @@ export default function Builder3D() {
     };
   }, []);
 
+  /** 末尾に追加 or 選択中ピースの直後に挿入 */
   const addPiece = useCallback((kind: Piece3DKind) => {
-    setPieces((prev) => [...prev, { id: genId(), kind }]);
+    setPieces((prev) => {
+      if (!selectedId) return [...prev, { id: genId(), kind }];
+      const idx = prev.findIndex((p) => p.id === selectedId);
+      if (idx < 0) return [...prev, { id: genId(), kind }];
+      const next = [...prev];
+      next.splice(idx + 1, 0, { id: genId(), kind });
+      return next;
+    });
     setError(null);
-  }, []);
+  }, [selectedId]);
 
   const removeLast = useCallback(() => {
     setPieces((prev) => {
@@ -156,7 +165,12 @@ export default function Builder3D() {
 
   const removeSelected = useCallback(() => {
     if (!selectedId) return;
-    setPieces((prev) => prev.filter((p) => p.id !== selectedId || p.kind === 'station'));
+    setPieces((prev) => {
+      const target = prev.find((p) => p.id === selectedId);
+      if (!target || target.kind === 'station') return prev;
+      const next = prev.filter((p) => p.id !== selectedId);
+      return next;
+    });
     setSelectedId(null);
   }, [selectedId]);
 
@@ -296,16 +310,89 @@ export default function Builder3D() {
         </div>
 
         {/* 選択表示 */}
-        {selectedId && (
-          <div className="absolute right-3 top-3 rounded-md bg-black/60 px-3 py-2 text-xs">
-            選択中: {selectedId}
-            <button onClick={removeSelected} className="ml-2 rounded bg-red-500 px-2 py-0.5 text-white">削除</button>
+        {selectedId && (() => {
+          const idx = pieces.findIndex((p) => p.id === selectedId);
+          const sel = pieces[idx];
+          const def = sel ? PIECES_3D.find((d) => d.kind === sel.kind) : null;
+          return (
+            <div className="absolute right-3 top-3 w-56 rounded-xl border border-white/10 bg-black/70 px-3 py-2 text-xs shadow-lg backdrop-blur">
+              <div className="mb-2 font-bold text-sky-300">
+                {def ? `${def.emoji} ${def.label}` : selectedId}
+                <span className="ml-1 text-slate-400 font-normal">（{idx + 1} 番目）</span>
+              </div>
+              <div className="mb-2 text-slate-300">
+                パレットからドラッグ&ドロップすると<br />このピースの直後に挿入されます
+              </div>
+              <div className="flex gap-2">
+                {sel?.kind !== 'station' && (
+                  <button
+                    onClick={removeSelected}
+                    className="flex-1 rounded bg-red-600 px-2 py-1 text-white hover:bg-red-500"
+                  >
+                    削除
+                  </button>
+                )}
+                <button
+                  onClick={() => setSelectedId(null)}
+                  className="flex-1 rounded border border-white/20 px-2 py-1 text-slate-300 hover:bg-white/10"
+                >
+                  選択解除
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* ピースリストパネル */}
+        {listOpen && (
+          <div className="absolute bottom-16 left-1/2 max-h-60 w-96 -translate-x-1/2 overflow-y-auto rounded-xl border border-white/10 bg-[#1e293b]/95 shadow-2xl backdrop-blur">
+            <div className="sticky top-0 flex items-center justify-between border-b border-white/10 bg-[#0f172a]/80 px-3 py-2">
+              <span className="text-xs font-bold text-slate-200">📋 ピースリスト</span>
+              <button onClick={() => setListOpen(false)} className="text-xs text-slate-400 hover:text-white">✕</button>
+            </div>
+            <div className="p-2">
+              {pieces.map((p, i) => {
+                const def = PIECES_3D.find((d) => d.kind === p.kind);
+                const isSel = p.id === selectedId;
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => setSelectedId(isSel ? null : p.id)}
+                    className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs transition-colors ${
+                      isSel ? 'bg-sky-500/30 text-sky-200' : 'text-slate-300 hover:bg-white/5'
+                    }`}
+                  >
+                    <span className="w-5 text-right text-slate-500">{i + 1}.</span>
+                    <span>{def?.emoji}</span>
+                    <span className="flex-1">{def?.label ?? p.kind}</span>
+                    {p.kind !== 'station' && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPieces((prev) => prev.filter((x) => x.id !== p.id));
+                          if (selectedId === p.id) setSelectedId(null);
+                        }}
+                        className="rounded px-1.5 py-0.5 text-red-400 hover:bg-red-500/20 hover:text-red-300"
+                      >
+                        削除
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
         {/* 下部：操作バー */}
         <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 gap-2 rounded-xl bg-black/60 px-3 py-2 backdrop-blur">
           <div className="self-center text-xs text-slate-300">配置済み: {pieces.length}</div>
+          <button
+            onClick={() => setListOpen((v) => !v)}
+            className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${listOpen ? 'border-sky-400/60 bg-sky-500/20 text-sky-200' : 'border-white/10 text-slate-300 hover:border-white/30'}`}
+          >
+            📋 リスト
+          </button>
           <button
             onClick={removeLast}
             disabled={pieces.length <= 1}
