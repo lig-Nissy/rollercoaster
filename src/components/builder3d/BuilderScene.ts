@@ -116,19 +116,9 @@ export class BuilderScene {
     if (track) {
       this.buildSimLikeTrack(g, track);
     } else {
-      // 簡易描画（ピースが少ない時や buildTrack が失敗した時）
-      for (const b of built) {
-        const pts = b.geom.waypoints.map((w) => w.pos.clone());
-        if (pts.length < 2) continue;
-        const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
-        const def = PIECES_3D_BY_KIND[b.piece.kind];
-        const tube = new THREE.Mesh(
-          new THREE.TubeGeometry(curve, Math.max(8, pts.length * 2), 0.18, 8, false),
-          new THREE.MeshStandardMaterial({ color: def.color, metalness: 0.6, roughness: 0.4 }),
-        );
-        tube.userData.pieceId = b.piece.id;
-        g.add(tube);
-      }
+      // 簡易描画：ピースが少ない時や buildTrack が失敗した時でも
+      // レール 3 本 + 枕木の「それっぽい線路」を描く
+      this.buildOpenTrack(g, built);
     }
     this.trackGroup = g;
     this.scene.add(g);
@@ -261,6 +251,114 @@ export class BuilderScene {
           }
         }
       }
+    }
+  }
+
+  /**
+   * 未完成コース用の簡易線路描画。
+   * 各ピースの waypoints を繋いで CatmullRom でカーブ化し、
+   * 中央チューブ + 左右レール + 枕木を Frenet フレームで配置する。
+   */
+  private buildOpenTrack(g: THREE.Group, built: ReturnType<typeof buildPieceChain>) {
+    if (built.length === 0) return;
+    // ピースごとの入口 zone ラベル（駅/リフト/ブレーキのみ色分け）
+    const pieceZones: Zone[] = built.map((b) => {
+      if (b.piece.kind === 'station') return 'station';
+      if (b.piece.kind === 'lift') return 'lift';
+      if (b.piece.kind === 'brake') return 'brake';
+      return 'free';
+    });
+
+    // 全 waypoints を連結（ピース境界の重複は除去）
+    const pts: THREE.Vector3[] = [];
+    const ptsZone: Zone[] = [];
+    for (let i = 0; i < built.length; i++) {
+      const wp = built[i].geom.waypoints;
+      const startIdx = i === 0 ? 0 : 1;
+      for (let j = startIdx; j < wp.length; j++) {
+        pts.push(wp[j].pos.clone());
+        ptsZone.push(pieceZones[i]);
+      }
+    }
+    if (pts.length < 2) return;
+
+    const steel = new THREE.MeshStandardMaterial({ color: 0xaab4bd, metalness: 0.8, roughness: 0.3 });
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+    const segCount = Math.max(32, pts.length * 8);
+
+    // 中央チューブ
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, segCount, 0.08, 6, false), steel));
+
+    // Frenet フレームでレール・枕木位置を決める
+    const samples: { pos: THREE.Vector3; tan: THREE.Vector3; bin: THREE.Vector3; nor: THREE.Vector3; zone: Zone }[] = [];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i <= segCount; i++) {
+      const t = i / segCount;
+      const pos = curve.getPoint(t);
+      const tan = curve.getTangent(t).normalize();
+      // 右方向ベクトル（水平方向を優先）
+      const bin = new THREE.Vector3().crossVectors(up, tan).normalize();
+      if (bin.lengthSq() < 0.1) bin.set(1, 0, 0);
+      const nor = new THREE.Vector3().crossVectors(tan, bin).normalize();
+      // 現在位置に最も近い waypoint の zone を適用
+      const nearestIdx = Math.min(ptsZone.length - 1, Math.floor(t * (ptsZone.length - 1) + 0.5));
+      samples.push({ pos, tan, bin, nor, zone: ptsZone[nearestIdx] });
+    }
+
+    // 左右レール
+    const left: THREE.Vector3[] = [];
+    const right: THREE.Vector3[] = [];
+    for (let i = 0; i < samples.length; i += 2) {
+      const { pos, bin } = samples[i];
+      left.push(pos.clone().addScaledVector(bin, -0.5));
+      right.push(pos.clone().addScaledVector(bin, 0.5));
+    }
+    for (const list of [left, right]) {
+      if (list.length < 2) continue;
+      g.add(new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(list, false, 'centripetal'), list.length * 2, 0.07, 5, false),
+        steel,
+      ));
+    }
+
+    // 枕木（ゾーン色分け）
+    const tieStep = 4;
+    const tieCount = Math.ceil(samples.length / tieStep);
+    const ties = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1.4, 0.1, 0.25),
+      new THREE.MeshStandardMaterial(),
+      tieCount,
+    );
+    const m = new THREE.Matrix4();
+    const back = new THREE.Vector3();
+    const color = new THREE.Color();
+    let k = 0;
+    for (let i = 0; i < samples.length && k < tieCount; i += tieStep, k++) {
+      const s = samples[i];
+      m.makeBasis(s.bin, s.nor, back.copy(s.tan).negate()).setPosition(s.pos);
+      ties.setMatrixAt(k, m);
+      ties.setColorAt(k, color.setHex(ZONE_COLORS[s.zone]));
+    }
+    ties.count = k;
+    g.add(ties);
+
+    // 支柱（高さ 1.5m 以上の点に 20 サンプルおきに立てる）
+    const poleIdx: number[] = [];
+    for (let i = 0; i < samples.length; i += 20) {
+      if (samples[i].pos.y > 1.5) poleIdx.push(i);
+    }
+    if (poleIdx.length > 0) {
+      const poles = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(0.08, 0.11, 1, 6),
+        new THREE.MeshStandardMaterial({ color: 0x8d969e }),
+        poleIdx.length,
+      );
+      poleIdx.forEach((i, idx) => {
+        const p = samples[i].pos;
+        m.makeScale(1, p.y, 1).setPosition(p.x, p.y / 2, p.z);
+        poles.setMatrixAt(idx, m);
+      });
+      g.add(poles);
     }
   }
 
