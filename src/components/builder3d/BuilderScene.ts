@@ -97,7 +97,7 @@ export class BuilderScene {
   }
 
   /** ピース列を反映して線路メッシュを再生成する */
-  setPieces(pieces: PlacedPiece[]) {
+  setPieces(pieces: PlacedPiece[], closed = false) {
     if (this.trackGroup) {
       this.scene.remove(this.trackGroup);
       disposeTree(this.trackGroup);
@@ -106,7 +106,10 @@ export class BuilderScene {
     const built = buildPieceChain(pieces);
 
     // CourseDesign → Track を試みる。失敗（ピース数不足など）したら簡易描画にフォールバック。
-    const r = pieces.length >= 3 ? buildCourseFromPieces(pieces) : { ok: false as const, error: 'few' };
+    // 未連結モードでは buildTrack の閉ループ描画はせず、open 描画にする。
+    const r = closed && pieces.length >= 3
+      ? buildCourseFromPieces(pieces, { closed: true })
+      : { ok: false as const, error: 'open' };
     let track: Track | null = null;
     if (r.ok) {
       try { track = buildTrack(r.design, 0.5); } catch { track = null; }

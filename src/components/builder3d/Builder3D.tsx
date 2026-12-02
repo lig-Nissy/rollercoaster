@@ -32,6 +32,7 @@ export default function Builder3D() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(true);
+  const [closed, setClosed] = useState(false);
   const [missions, setMissions] = useState<Mission[]>([]);
   const rerollMissions = useCallback(() => setMissions(pickRandomMissions(2)), []);
   useEffect(() => {
@@ -74,24 +75,23 @@ export default function Builder3D() {
       const scene = sceneRef.current;
 
       if (drag.mode === 'orbit') {
-        scene.orbit.angle -= dx * 0.006;
-        // 下へドラッグ = 見下ろす（elevation を下げる）、上へドラッグ = 水平に近づける
+        // ドラッグ方向にシーンが付いてくる（掴んで引っ張る感覚）
+        scene.orbit.angle += dx * 0.006;
+        // 下へドラッグ = 上から見下ろす方向へ（elevation を上げる）
         scene.orbit.elevation = Math.max(
           0.02,
-          Math.min(Math.PI / 2 - 0.02, scene.orbit.elevation - dy * 0.006),
+          Math.min(Math.PI / 2 - 0.02, scene.orbit.elevation + dy * 0.006),
         );
       } else {
-        // パン：画面上のドラッグ量を world の target 移動に変換
+        // パン：ドラッグ方向にシーンが付いてくる
         const perPx = scene.orbit.radius * 0.0025;
         const a = scene.orbit.angle;
-        // 画面右方向 = world 上で angle+90° の方向
         const rx = -Math.sin(a);
         const rz = Math.cos(a);
-        // 画面上方向 = world 上で (angle 方向の水平逆) と y 軸の合成だが、単純化して angle 方向の水平逆を使う
         const fx = -Math.cos(a);
         const fz = -Math.sin(a);
-        scene.orbit.target.x -= (dx * rx + dy * fx) * perPx;
-        scene.orbit.target.z -= (dx * rz + dy * fz) * perPx;
+        scene.orbit.target.x += (dx * rx + dy * fx) * perPx;
+        scene.orbit.target.z += (dx * rz + dy * fz) * perPx;
       }
       scene.userControlledCamera = true;
     };
@@ -129,9 +129,9 @@ export default function Builder3D() {
   }, []);
 
   useEffect(() => {
-    sceneRef.current?.setPieces(pieces);
+    sceneRef.current?.setPieces(pieces, closed);
     sceneRef.current?.setGhost(pieces, ghost);
-  }, [pieces, ghost]);
+  }, [pieces, ghost, closed]);
 
   // E2E 用：window.__builder3d.setPieces(['station','lift','loop',...]) でピース列を注入できる
   useEffect(() => {
@@ -195,20 +195,18 @@ export default function Builder3D() {
   }, [selectedId, removeSelected]);
 
   const simulatorUrl = useMemo(() => {
-    // 駅のみでは走れないが、駅＋他ピース1個以上あれば試運転可能
-    // 未完成コースでも末尾→駅入口は自動で曲線補間されるので、脱線・落下しながら走る
     if (pieces.length < 2) return null;
-    const r = buildCourseFromPieces(pieces);
+    const r = buildCourseFromPieces(pieces, { closed });
     if (!r.ok) return null;
     const missionParam = missions.length > 0 ? `&missions=${missions.map((m) => m.id).join(',')}` : '';
     return `/simulator?course=${encodeURIComponent(JSON.stringify(r.design))}${missionParam}`;
-  }, [pieces, missions]);
+  }, [pieces, missions, closed]);
 
   const checkBuild = useCallback(() => {
-    const r = buildCourseFromPieces(pieces);
+    const r = buildCourseFromPieces(pieces, { closed });
     if (!r.ok) setError(r.error);
     else setError(null);
-  }, [pieces]);
+  }, [pieces, closed]);
 
   const grouped: Record<Category, typeof PIECES_3D> = {
     basic: [],
@@ -321,6 +319,18 @@ export default function Builder3D() {
           >
             コース確認
           </button>
+          <button
+            onClick={() => setClosed((c) => !c)}
+            disabled={pieces.length < 2}
+            title={closed ? '駅と末尾を切り離す' : '駅と末尾をつなげる'}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40 ${
+              closed
+                ? 'bg-emerald-500 text-white hover:bg-emerald-400'
+                : 'border border-emerald-400/60 text-emerald-200 hover:bg-emerald-500/20'
+            }`}
+          >
+            {closed ? '🔗 連結中' : '🔗 連結する'}
+          </button>
           {simulatorUrl && (
             <Link
               href={simulatorUrl}
@@ -333,7 +343,7 @@ export default function Builder3D() {
             onClick={() => {
               if (sceneRef.current) {
                 sceneRef.current.userControlledCamera = false;
-                sceneRef.current.setPieces(pieces);
+                sceneRef.current.setPieces(pieces, closed);
               }
             }}
             className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:border-white/30 hover:text-white"
