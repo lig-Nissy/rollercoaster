@@ -75,24 +75,23 @@ export default function Builder3D() {
       const scene = sceneRef.current;
 
       if (drag.mode === 'orbit') {
-        scene.orbit.angle -= dx * 0.006;
-        // 下へドラッグ = 見下ろす（elevation を下げる）、上へドラッグ = 水平に近づける
+        // ドラッグ方向にシーンが付いてくる（掴んで引っ張る感覚）
+        scene.orbit.angle += dx * 0.006;
+        // 下へドラッグ = 上から見下ろす方向へ（elevation を上げる）
         scene.orbit.elevation = Math.max(
           0.02,
-          Math.min(Math.PI / 2 - 0.02, scene.orbit.elevation - dy * 0.006),
+          Math.min(Math.PI / 2 - 0.02, scene.orbit.elevation + dy * 0.006),
         );
       } else {
-        // パン：画面上のドラッグ量を world の target 移動に変換
+        // パン：ドラッグ方向にシーンが付いてくる
         const perPx = scene.orbit.radius * 0.0025;
         const a = scene.orbit.angle;
-        // 画面右方向 = world 上で angle+90° の方向
         const rx = -Math.sin(a);
         const rz = Math.cos(a);
-        // 画面上方向 = world 上で (angle 方向の水平逆) と y 軸の合成だが、単純化して angle 方向の水平逆を使う
         const fx = -Math.cos(a);
         const fz = -Math.sin(a);
-        scene.orbit.target.x -= (dx * rx + dy * fx) * perPx;
-        scene.orbit.target.z -= (dx * rz + dy * fz) * perPx;
+        scene.orbit.target.x += (dx * rx + dy * fx) * perPx;
+        scene.orbit.target.z += (dx * rz + dy * fz) * perPx;
       }
       scene.userControlledCamera = true;
     };
